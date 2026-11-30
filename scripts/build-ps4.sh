@@ -14,7 +14,8 @@ for pkg in \$(grep -v '^#' scripts/ps4/deps.txt); do
   if [ -f build-deps/\$file ]; then pacman --noconfirm -U build-deps/\$file; else pacman --noconfirm -U $BASE_URL/\$file; fi
 done
 trap 'chown -R $(id -u):$(id -g) build/ps4' EXIT
-cmake --preset ps4-release -DPLAYFIN_CRASH_TEST=$([ "${PLAYFIN_CRASH_TEST:-0}" = 1 ] && echo ON || echo OFF)
+cmake --preset ps4-release -DPLAYFIN_CRASH_TEST=$([ "${PLAYFIN_CRASH_TEST:-0}" = 1 ] && echo ON || echo OFF) \
+    -DPLAYFIN_REVERSED_ATTRIBUTES=$([ "${PLAYFIN_REVERSED_ATTRIBUTES:-0}" = 1 ] && echo ON || echo OFF)
 cmake --build --preset ps4-release -j\$(nproc)
 "
 "$ROOT/scripts/check-ps4-imports.sh" "$ROOT/build/ps4/playfin" "$ROOT/build/ps4/pkg/eboot.bin"

@@ -8,7 +8,7 @@ if(PLATFORM_PS4 AND NOT CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{OPENORBIS}/cmake/ps4.cmake" CACHE FILEPATH "")
 endif()
 
-project(Playfin VERSION 2.3.2 LANGUAGES C CXX)
+project(Playfin VERSION 2.3.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -107,6 +107,7 @@ add_library(playfin_platform STATIC
     src/platform/input.cpp
     src/platform/events.cpp
     src/platform/remote.cpp
+    src/platform/quad_order.cpp
     src/platform/language.cpp
     src/platform/sdl_platform.cpp
     src/render/canvas.cpp
@@ -116,6 +117,10 @@ if(PLATFORM_PS4)
         src/platform/ps4/present_ps4.cpp src/platform/ps4/text_input_ps4.cpp
         src/platform/ps4/remote_ps4.cpp)
     option(PLAYFIN_GPU_PROBE "PS4: log GPU and firmware shader diagnostics at startup" OFF)
+    option(PLAYFIN_REVERSED_ATTRIBUTES "PS4 test: the shader's attributes taken in the opposite order" OFF)
+    if(PLAYFIN_REVERSED_ATTRIBUTES)
+        target_compile_definitions(playfin_platform PRIVATE PLAYFIN_REVERSED_ATTRIBUTES=1)
+    endif()
     option(PLAYFIN_CRASH_TEST "PS4: fault at the start, to check the crash record" OFF)
     if(PLAYFIN_CRASH_TEST)
         target_compile_definitions(playfin_base PUBLIC PLAYFIN_CRASH_TEST=1)
