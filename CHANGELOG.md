@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.2 (2026-11-30)
+
+- L1 and R1 switch between the tabs.
+- A new home-screen icon with the Jellyfin logo.
+- Fixed: Playfin could close by itself when the server had dropped a connection (after a long pause or a wake from
+  rest mode).
+- Fixed: on a PS4 Pro, Playfin filled only a quarter of the screen.
+
 ## 2.3.1 (2026-11-20)
 
 - Added HDMI-CEC support: you can now use your TV's remote in Playfin without even touching the controller, if

@@ -77,6 +77,8 @@ void NavTab::layout(ui::TextMetrics& metrics) {
 
 ui::Color NavTab::labelColor() const { return label_->color; }
 
+const std::string& NavTab::text() const { return label_->text(); }
+
 bool NavTab::underlineVisible() const {
     return current_ && !focused_ && ui::theme().tabStyle == ui::TabStyle::Underline;
 }
@@ -293,6 +295,29 @@ void openTab(AppSession& session, Tab tab) {
         app->replace(makeSettings(session));
         break;
     }
+}
+
+void bindTabKeys(ui::View& screen, AppSession& session, Tab current) {
+    static constexpr Tab kOrder[] = {Tab::Home, Tab::Search, Tab::Downloads, Tab::Settings};
+    static constexpr int kCount = 4;
+    int index = 0;
+    for (int i = 0; i < kCount; ++i) {
+        if (kOrder[i] == current) {
+            index = i;
+        }
+    }
+    AppSession* shared = &session;
+    const auto go = [shared, index](int step) {
+        const int next = index + step;
+        if (next < 0 || next >= kCount) {
+            return true;  // the first or the last tab: the key is still the tabs'
+        }
+        openTab(*shared, kOrder[next]);
+        return true;
+    };
+    // one hint for the pair (the label on R1 only)
+    screen.bind(platform::Action::L1, "", [go] { return go(-1); });
+    screen.bind(platform::Action::R1, ui::tr("shell.tabs_hint"), [go] { return go(1); });
 }
 
 }  // namespace playfin::app

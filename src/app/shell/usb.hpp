@@ -11,7 +11,7 @@
 
 namespace playfin::app {
 
-// USB drives. The app's sandbox does not show them (/mnt/usbN is missing from inside it, docs/ps4-notes.md), so
+// USB drives. The app's sandbox does not show them (/mnt/usbN is missing from inside it), so
 // Playfin reaches them through GoldHEN's FTP server on the console itself. Playfin reads anywhere on a drive and
 // writes only in a "Playfin" folder at its root (downloads); every path is checked before it is used.
 

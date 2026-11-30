@@ -133,6 +133,7 @@
   "settings.licenses.themes": "Temalar",
   "settings.licenses.themes_intro": "Playfin temaları renklerini ve görünümlerini bu Jellyfin temalarından alır; yazarlarına teşekkürler. Kodlarından hiçbiri kullanılmaz.",
   "shell.tab.home": "Ana sayfa",
+  "shell.tabs_hint": "Sekmeler",
   "shell.tab.search": "Ara",
   "shell.tab.downloads": "İndirilenler",
   "shell.tab.settings": "Ayarlar",

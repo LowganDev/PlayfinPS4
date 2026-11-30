@@ -133,6 +133,7 @@
   "settings.licenses.themes": "Chủ đề",
   "settings.licenses.themes_intro": "Các chủ đề của Playfin lấy màu sắc và phong cách từ những chủ đề Jellyfin này, xin cảm ơn các tác giả. Không dùng mã nguồn nào của họ.",
   "shell.tab.home": "Trang chủ",
+  "shell.tabs_hint": "Thẻ",
   "shell.tab.search": "Tìm kiếm",
   "shell.tab.downloads": "Tải xuống",
   "shell.tab.settings": "Cài đặt",

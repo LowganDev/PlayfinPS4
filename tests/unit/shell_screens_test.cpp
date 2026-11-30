@@ -475,6 +475,32 @@ TEST_CASE("next-episode card: left alone, the next episode plays when the episod
     p.shell.press(Action::Back);
 }
 
+TEST_CASE("next-episode card: the end reached by seeking, the button still held, plays the next episode") {
+    for (const Action button : {Action::Right, Action::R1}) {
+        Playing p;
+        p.shell.application->push(app::makePlayer(p.shell.session, episode(), 0));
+        p.frames(10);
+        REQUIRE(shows(*p.shell.application, "Next episode"));
+        REQUIRE(p.shell.application->focus().focus(p.shell.application->top()));
+        p.shell.press(Action::Confirm);  // play
+        sendUp(p.shell, Action::Confirm);
+        p.shell.press(button);  // held to the end and beyond
+        for (int i = 0; i < 600 && p.server.count("/Items/e-2/PlaybackInfo") == 0; ++i) {
+            p.frames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(p.server.count("/Items/e-2/PlaybackInfo") == 1);
+        for (int i = 0; i < 100; ++i) {
+            p.frames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        sendUp(p.shell, button);
+        p.frames(5);
+        CHECK(p.shell.application->depth() == 2);
+        p.shell.press(Action::Back);
+    }
+}
+
 TEST_CASE("at the end of a film the player closes itself cleanly") {
     Playing p;
     jellyfin::Item film = episode();
@@ -1474,6 +1500,52 @@ TEST_CASE("profiles show the users' pictures or their initial, then another user
     shell.press(Action::Confirm);
     shell.frames(10);
     CHECK(shell.storedToken() == "tok-demo");  // signed in through Quick Connect
+}
+
+TEST_CASE("L1 and R1 go to the previous and the next tab, from anywhere on a tab screen; no further at the ends") {
+    HomeShell h;
+    const auto tab = [&h] {  // the current tab's name, read from the navigation bar of the screen shown
+        std::string name;
+        std::function<void(ui::View&)> walk = [&](ui::View& view) {
+            if (auto* bar = dynamic_cast<app::NavBar*>(&view)) {
+                name = bar->currentTab() != nullptr ? bar->currentTab()->text() : "";
+            }
+            for (const auto& child : view.children()) {
+                walk(*child);
+            }
+        };
+        walk(*h.shell.application->top());
+        return name;
+    };
+    const auto step = [&h](Action action) {
+        h.shell.press(action);
+        h.shell.frames(10);
+    };
+    REQUIRE(tab() == "Home");
+    bool hinted = false;
+    for (const ui::HintItem& item : ui::hintItems(h.shell.application->focus().actionChain(), true, false)) {
+        hinted = hinted || (item.label == "Tabs" && item.glyphs.size() == 2 && item.glyphs[0] == Action::L1 &&
+                            item.glyphs[1] == Action::R1);
+    }
+    CHECK(hinted);  // one hint for the pair
+    ui::Screen* home = h.shell.application->top();
+    step(Action::L1);  // the first tab: nothing before it
+    CHECK(h.shell.application->top() == home);
+    step(Action::R1);  // from the home's content, not from the bar
+    CHECK(tab() == "Search");
+    CHECK(h.shell.application->depth() == 1);
+    step(Action::R1);
+    CHECK(tab() == "Downloads");
+    step(Action::R1);
+    CHECK(tab() == "Settings");
+    ui::Screen* settings = h.shell.application->top();
+    step(Action::R1);  // the last tab: nothing after it
+    CHECK(h.shell.application->top() == settings);
+    step(Action::L1);
+    CHECK(tab() == "Downloads");
+    step(Action::L1);
+    step(Action::L1);
+    CHECK(tab() == "Home");
 }
 
 TEST_CASE("after coming back to the home screen, up still reaches the navigation bar") {

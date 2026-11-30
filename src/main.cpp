@@ -9,6 +9,7 @@
 
 #include "app/app.hpp"
 #include "core/boot_trace.hpp"
+#include "core/signals.hpp"
 
 namespace {
 
@@ -39,6 +40,14 @@ bool parseLevel(const char* text, playfin::log::Level& out) {
 
 int main(int argc, char** argv) {
     playfin::core::bootMark("main");
+    playfin::core::ignoreBrokenPipes();
+    playfin::core::recordCrashes();
+#ifdef PLAYFIN_CRASH_TEST
+    {  // a development build that faults at once, to check the crash record on the console
+        volatile int* nowhere = nullptr;
+        *nowhere = 1;
+    }
+#endif
     playfin::app::Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];

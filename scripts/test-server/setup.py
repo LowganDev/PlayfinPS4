@@ -10,7 +10,7 @@ import urllib.request
 
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8097"
 USER = "playfin"
-PASSWORD = "playfin-test"  # local test server only (docs/testing.md)
+PASSWORD = "playfin-test"  # local test server only
 CLIENT = 'MediaBrowser Client="Playfin test setup", Device="setup", DeviceId="playfin-setup", Version="1.0"'
 SHOWCASE = bool(os.environ.get("SHOWCASE"))  # the real albums and channels (make-showcase.py), in English
 SERVER_NAME = "Playfin Showcase" if SHOWCASE else "Playfin Test"

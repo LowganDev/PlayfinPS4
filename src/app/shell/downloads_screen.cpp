@@ -55,6 +55,7 @@ public:
         content->gap = ui::theme().spacingM;
         column_ = content.get();
         navBar_ = column_->add<NavBar>(session_, Tab::Downloads);
+        bindTabKeys(*this, session_, Tab::Downloads);
         if (session_.usbFtp) {  // where the next downloads go: the console or a USB drive
             target_ = column_->add<ui::ValueRow>(ui::tr("downloads.target"), targetName(), [this] { chooseTarget(); });
             target_->margin = {ui::theme().spacingL, 0, 0, 0};

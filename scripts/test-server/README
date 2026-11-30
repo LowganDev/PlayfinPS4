@@ -1,4 +1,4 @@
-Jellyfin test server with music and Live TV (docs/testing.md, "Test server").
+Jellyfin test server with music and Live TV.
 
     scripts/test-server/up.sh     # media (first time), 4 live channels, Jellyfin on port 8097, set-up
     scripts/test-server/down.sh   # stops everything; data kept in ~/.local/share/playfin-testserver

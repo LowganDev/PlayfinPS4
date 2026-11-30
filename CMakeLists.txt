@@ -8,7 +8,7 @@ if(PLATFORM_PS4 AND NOT CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{OPENORBIS}/cmake/ps4.cmake" CACHE FILEPATH "")
 endif()
 
-project(Playfin VERSION 2.3.1 LANGUAGES C CXX)
+project(Playfin VERSION 2.3.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,7 @@ add_subdirectory(third_party)
 # core utilities: no SDL, no network
 add_library(playfin_base STATIC
     src/core/boot_trace.cpp
+    src/core/signals.cpp
     src/core/version.cpp
     src/core/redact.cpp
     src/core/data_dir.cpp
@@ -115,6 +116,10 @@ if(PLATFORM_PS4)
         src/platform/ps4/present_ps4.cpp src/platform/ps4/text_input_ps4.cpp
         src/platform/ps4/remote_ps4.cpp)
     option(PLAYFIN_GPU_PROBE "PS4: log GPU and firmware shader diagnostics at startup" OFF)
+    option(PLAYFIN_CRASH_TEST "PS4: fault at the start, to check the crash record" OFF)
+    if(PLAYFIN_CRASH_TEST)
+        target_compile_definitions(playfin_base PUBLIC PLAYFIN_CRASH_TEST=1)
+    endif()
     if(PLAYFIN_GPU_PROBE)
         target_sources(playfin_platform PRIVATE src/platform/ps4/gpu_probe_ps4.cpp)
         target_compile_definitions(playfin_platform PRIVATE PLAYFIN_GPU_PROBE=1)

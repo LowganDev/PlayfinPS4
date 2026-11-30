@@ -135,6 +135,7 @@
   "settings.licenses.themes": "Теми",
   "settings.licenses.themes_intro": "Теми Playfin повторюють кольори й вигляд цих тем Jellyfin — дякуємо їхнім авторам. Їхній код не використовується.",
   "shell.tab.home": "Головна",
+  "shell.tabs_hint": "Вкладки",
   "shell.tab.search": "Пошук",
   "shell.tab.downloads": "Завантаження",
   "shell.tab.settings": "Налаштування",

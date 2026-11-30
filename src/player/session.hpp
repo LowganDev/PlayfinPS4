@@ -28,7 +28,7 @@ struct StreamChoice {
 };
 
 // https sources are played directly on the console too (2.0 sent them through the server after a test made
-// without Internet access; retested with it on 2026-11-10, docs/ps4-notes.md).
+// without Internet access; retested with it on 2026-11-10).
 constexpr bool kDirectHttps = true;
 
 // A live channel's stream address when it can be played without the server: an endless http stream (an M3U

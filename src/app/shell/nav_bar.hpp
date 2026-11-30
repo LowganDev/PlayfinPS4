@@ -22,6 +22,7 @@ public:
     void onThemeChanged() override;
     void draw(NVGcontext* vg) const override;
     ui::Color labelColor() const;
+    const std::string& text() const;
     // the current tab's underline of the accent (TabStyle::Underline, not focused)
     bool underlineVisible() const;
 
@@ -80,5 +81,8 @@ private:
 
 // The tab's screen replaces the whole stack.
 void openTab(AppSession& session, Tab tab);
+// L1 / R1 on a tab screen: the previous / the next tab, from anywhere on it (no further at the ends). Bound on the
+// screen itself, so a view of it that has its own L1 / R1 (a download's place in the queue) keeps them.
+void bindTabKeys(ui::View& screen, AppSession& session, Tab current);
 
 }  // namespace playfin::app

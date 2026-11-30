@@ -61,6 +61,7 @@ public:
         content->gap = ui::theme().rowGap;
         column_ = content.get();
         navBar_ = column_->add<NavBar>(session_, Tab::Home);
+        bindTabKeys(*this, session_, Tab::Home);
         scroll_->setHeader(navBar_);
         spinner_ = column_->add<ui::Spinner>();
         scroll_->setContent(std::move(content));

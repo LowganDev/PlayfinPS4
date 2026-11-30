@@ -133,6 +133,7 @@
   "settings.licenses.themes": "Designs",
   "settings.licenses.themes_intro": "Die Designs von Playfin übernehmen Farben und Aussehen dieser Jellyfin-Themes, mit Dank an ihre Autoren. Ihr Code wird nicht verwendet.",
   "shell.tab.home": "Startseite",
+  "shell.tabs_hint": "Tabs",
   "shell.tab.search": "Suche",
   "shell.tab.downloads": "Downloads",
   "shell.tab.settings": "Einstellungen",

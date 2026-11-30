@@ -10,7 +10,7 @@ come from the pacbrew PS4 repository built from the same upstream releases.
 SDL2 (PacBrew PS4 port; system SDL2 on Linux) 2.0.18 — zlib licence (sdl2.txt)
   Copyright (C) 1997-2021 Sam Lantinga. https://github.com/PacBrew/SDL
   PS4 patches in scripts/ps4/SDL2: sdl2.patch by dragonflylee (https://github.com/dragonflylee), zlib licence;
-  sdl2-multichannel.patch by the Playfin authors.
+  sdl2-multichannel.patch and the 1920x1080 set-up on every console (PKGBUILD, step 6) by the Playfin authors.
 
 NanoVG and fontstash — zlib licence (nanovg.txt)
   Copyright (c) 2013 Mikko Mononen. https://github.com/memononen/nanovg
@@ -94,6 +94,14 @@ Quicksand (Zesty's font) — SIL Open Font License 1.1 (OFL-Quicksand.txt)
 Noto Sans and Noto Sans CJK — SIL Open Font License 1.1 (OFL-Noto.txt)
   Noto Sans: Copyright 2022 The Noto Project Authors. https://github.com/notofonts/latin-greek-cyrillic
   Noto Sans CJK: Copyright 2014-2021 Adobe (http://www.adobe.com/). https://github.com/notofonts/noto-cjk
+
+Jellyfin logo (the PS4 home screen pictures) — Creative Commons Attribution-ShareAlike 4.0 International
+  (CC-BY-SA-4.0.txt)
+  Copyright the Jellyfin contributors. https://github.com/jellyfin/jellyfin-ux (branding/SVG/icon-transparent.svg)
+  The file is kept unmodified as resources/branding/jellyfin-icon.svg (sha256
+  817c25b47442b192250448fe48cd5f265fe9183bc75aa12030bbe335495255d1). scripts/make-ps4-art.py draws it, with
+  "Playfin." under it, into the package's sce_sys/icon0.png and sce_sys/pic1.png: these two pictures are shared
+  under the same licence.
 
 Mozilla CA certificate list (resources/certs/cacert.pem, as converted by the curl project) — Mozilla Public
   License 2.0 (MPL-2.0.txt). https://curl.se/docs/caextract.html

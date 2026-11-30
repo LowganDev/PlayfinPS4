@@ -26,4 +26,5 @@ Figtree|google/fonts 6075c54 (variable font, static instances)|OFL-1.1|OFL-Figtr
 Quicksand|andrew-paglinawan/QuicksandFamily be4b9d6 (static fonts, unmodified)|OFL-1.1|OFL-Quicksand.txt|
 Outfit|google/fonts 6075c54 (variable font, static instances)|OFL-1.1|OFL-Outfit.txt|
 Noto Sans and Noto Sans CJK|notofonts|OFL-1.1|OFL-Noto.txt|
+Jellyfin logo|jellyfin-ux, branding/SVG/icon-transparent.svg (unmodified)|CC-BY-SA-4.0|CC-BY-SA-4.0.txt|
 Mozilla CA certificate list|2026-09-25|MPL-2.0|MPL-2.0.txt|

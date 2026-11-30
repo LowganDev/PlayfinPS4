@@ -23,6 +23,7 @@ void bootMark(const char* step, long value) {
     if (gFd < 0) {
         sceKernelMkdir("/data/Playfin", 0777);  // the app data folder; fails harmlessly when it exists
         chmod("/data/Playfin", 0777);  // see core::makeDirs
+        sceKernelRename("/data/Playfin/boot.txt", "/data/Playfin/boot.1.txt");  // the run before, kept
         gFd = sceKernelOpen("/data/Playfin/boot.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
         if (gFd < 0) {
             char text[96];

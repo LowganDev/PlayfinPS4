@@ -133,6 +133,7 @@
   "settings.licenses.themes": "主题",
   "settings.licenses.themes_intro": "Playfin 的主题借鉴了这些 Jellyfin 主题的配色和风格，感谢各位作者。未使用其任何代码。",
   "shell.tab.home": "首页",
+  "shell.tabs_hint": "标签页",
   "shell.tab.search": "搜索",
   "shell.tab.downloads": "下载",
   "shell.tab.settings": "设置",

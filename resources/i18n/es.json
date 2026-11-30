@@ -133,6 +133,7 @@
   "settings.licenses.themes": "Temas",
   "settings.licenses.themes_intro": "Los temas de Playfin toman los colores y el aspecto de estos temas de Jellyfin, con agradecimiento a sus autores. No se usa nada de su código.",
   "shell.tab.home": "Inicio",
+  "shell.tabs_hint": "Pestañas",
   "shell.tab.search": "Buscar",
   "shell.tab.downloads": "Descargas",
   "shell.tab.settings": "Ajustes",

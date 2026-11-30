@@ -63,6 +63,7 @@ public:
         content->gap = ui::theme().spacingL;
         column_ = content.get();
         scroll_->setHeader(column_->add<NavBar>(session_, Tab::Search));
+        bindTabKeys(*this, session_, Tab::Search);
         platform::TextInputRequest request;
         request.title = ui::tr("shell.search.title");
         request.maxLength = 100;
