@@ -30,6 +30,26 @@ public:
     // backdrops read from `dir` (<id>-primary.jpg, <id>-backdrop.jpg; scripts/readme-shots.sh fetches them).
     void showcase(std::string dir);
 
+    // The Jellyfin Enhanced extension's Seerr routes (/JellyfinEnhanced/jellyseerr/…): not installed unless set.
+    enum class Extension { Absent, Ready, Unlinked };
+    void setExtension(Extension extension) { extension_ = extension; }
+    // This server is also a Seerr at /api/v1 (session cookie kSeerrCookie, given by its Quick Connect sign-in once
+    // /QuickConnect/Authorize approved the code "SEERR1"). A film or series asked for twice answers 409.
+    static constexpr const char* kSeerrCookie = "connect.sid=s%3Atest-session";
+    void setQuickConnectEnabled(bool enabled) { quickConnect_ = enabled; }
+    void endSeerrSession() { seerrSignedOut_ = true; }
+    // The session cookie is no longer known (401) until a new sign-in, which gives it again.
+    void expireSeerrSession() { seerrExpired_ = true; }
+    int seerrRequests() const { return seerrRequests_; }
+    // The account's request limit: what is left for films and for series' seasons (-1, the default: no limit).
+    // A request over it is refused as the real ones are (Seerr: 403 "… Quota exceeded."; the extension: its own
+    // 403 that does not say why); a granted one counts (a season each for a series).
+    void setSeerrQuota(int films, int seasons) {
+        filmsLeft_ = films;
+        seasonsLeft_ = seasons;
+    }
+    std::string seerrRequestBody() const;  // the last request for a title, by either way
+
     struct Seen {
         std::string method;
         std::string path;
@@ -54,6 +74,15 @@ private:
     std::string version_;
     std::atomic<bool> approved_{false};
     std::atomic<bool> mediaViews_{false};
+    std::atomic<Extension> extension_{Extension::Absent};
+    std::atomic<bool> quickConnect_{true};
+    std::atomic<bool> seerrApproved_{false};
+    std::atomic<bool> seerrSignedOut_{false};
+    std::atomic<bool> seerrExpired_{false};
+    std::atomic<int> seerrRequests_{0};
+    std::atomic<int> filmsLeft_{-1};
+    std::atomic<int> seasonsLeft_{-1};
+    std::string seerrRequestBody_;
     std::string liveSource_;  // set before the server answers (tests set it before playing)
     mutable std::mutex mutex_;
     Seen last_;

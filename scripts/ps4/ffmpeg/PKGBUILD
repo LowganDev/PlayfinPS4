@@ -2,7 +2,7 @@
 
 pkgname=ps4-openorbis-ffmpeg
 pkgver=7.1.5
-pkgrel=6
+pkgrel=7
 pkgdesc='ffmpeg port'
 arch=('any')
 url='https://ffmpeg.org/'

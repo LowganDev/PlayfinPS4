@@ -25,6 +25,8 @@ struct Settings {
     std::string subtitleSize = "normal";  // text subtitles: "small", "normal", "large" or "larger"
     bool subtitleBackground = false;      // a dark box behind them
     std::string playMethod = "auto";  // videos: "auto", "direct" (never a transcode) or "transcode" (always one)
+    bool crashReports = true;    // after a crash, offer to report it (a QR code to a GitHub issue)
+    std::int64_t crashSeen = 0;  // crash.txt up to here was already looked at
     std::string xmltvUrl;  // a TV guide read on the console (http or https), "" = the server's only
     std::vector<std::string> libraryOrder;  // library ids in the order the user chose ("Mes médias", latest rows)
 };

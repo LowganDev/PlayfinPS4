@@ -278,10 +278,16 @@ TEST_CASE("subtitle size and background: saved, read back, unknown values give t
     CHECK_FALSE(settings.subtitleBackground);
     settings.subtitleSize = "large";
     settings.subtitleBackground = true;
+    CHECK(settings.crashReports);
+    CHECK(settings.crashSeen == 0);
+    settings.crashReports = false;
+    settings.crashSeen = 1234;
     REQUIRE(app::saveSettings(path, settings));
     const app::Settings loaded = app::loadSettings(path);
     CHECK(loaded.subtitleSize == "large");
     CHECK(loaded.subtitleBackground);
+    CHECK_FALSE(loaded.crashReports);
+    CHECK(loaded.crashSeen == 1234);
     {
         std::ofstream out(path);
         out << R"({"version":1,"subtitleSize":"huge"})";

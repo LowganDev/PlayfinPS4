@@ -1,5 +1,7 @@
 #include "net/http.hpp"
 
+#include <cstring>
+
 #include <curl/curl.h>
 
 #include <chrono>
@@ -192,6 +194,43 @@ core::Result<HttpResponse> HttpClient::download(const HttpRequest& request, Sink
     return perform(request, pin, token, &sink, &progress, &started);
 }
 
+namespace {
+
+// Response headers: only Set-Cookie is kept ("name=value", its attributes dropped), a few and of a sane length.
+size_t onHeader(char* data, size_t size, size_t count, void* user) {
+    const size_t length = size * count;
+    auto* cookies = static_cast<std::vector<std::string>*>(user);
+    static const char kName[] = "set-cookie:";
+    const size_t nameLength = sizeof(kName) - 1;
+    if (length >= 5 && std::memcmp(data, "HTTP/", 5) == 0) {  // a new response (after a redirect): only its own cookies
+        cookies->clear();
+        return length;
+    }
+    if (length <= nameLength || cookies->size() >= 16) {
+        return length;
+    }
+    for (size_t i = 0; i < nameLength; ++i) {
+        const char c = data[i];
+        if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c) != kName[i]) {
+            return length;
+        }
+    }
+    size_t begin = nameLength;
+    while (begin < length && (data[begin] == ' ' || data[begin] == '\t')) {
+        ++begin;
+    }
+    size_t end = begin;
+    while (end < length && data[end] != ';' && data[end] != '\r' && data[end] != '\n') {
+        ++end;
+    }
+    if (end > begin && end - begin <= 4096) {
+        cookies->emplace_back(data + begin, end - begin);
+    }
+    return length;
+}
+
+}  // namespace
+
 core::Result<HttpResponse> HttpClient::perform(const HttpRequest& request, const std::string& pin,
                                                const core::CancelToken& token, const Sink* sink,
                                                const Progress* progress, const Started* onStatus) const {
@@ -211,6 +250,8 @@ core::Result<HttpResponse> HttpClient::perform(const HttpRequest& request, const
     applyCommon(curl, config_, request.url, request.timeoutMs, request.connectTimeoutMs, transfer);
     // a download into a file: large receive blocks (16 KB by default: tens of thousands of callbacks for a film)
     curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, sink != nullptr ? 512L * 1024L : static_cast<long>(CURL_MAX_WRITE_SIZE));
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, onHeader);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response.setCookies);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     const bool secure = request.url.rfind("https://", 0) == 0;

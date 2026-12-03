@@ -14,6 +14,7 @@
 #include "app/gallery.hpp"
 #include "app/settings.hpp"
 #include "app/update.hpp"
+#include "app/shell/crash_dialog.hpp"
 #include "app/shell/nav_bar.hpp"
 #include "app/shell/screens.hpp"
 #include "app/shell/screensaver.hpp"
@@ -23,6 +24,7 @@
 #include "jellyfin/models.hpp"
 #include "core/boot_trace.hpp"
 #include "core/data_dir.hpp"
+#include "core/file_io.hpp"
 #include "core/task.hpp"
 #include "core/version.hpp"
 #include "net/http.hpp"
@@ -353,6 +355,19 @@ int run(const Options& options) {
         };
         refreshHalo();
         application.push(firstScreen(options.screen, session));
+        // a crash of the run before: offered once the start has settled on a screen
+        std::optional<CrashOfferInfo> crashLink;
+        if (options.screen != "gallery") {
+            std::string crashes;
+            const auto crashFile = core::dataPath("crash.txt");
+            const core::ReadStatus read =
+                crashFile ? core::readSmallFile(*crashFile, 1u << 20, crashes) : core::ReadStatus::Missing;
+            if (read != core::ReadStatus::Failed) {  // unreadable or over 1 MB: left alone, nothing is passed
+                crashLink = newCrashReport(session, read == core::ReadStatus::Ok ? crashes : std::string(),
+                                           {platform::consoleFirmware(), platform::consoleProMode()});
+            }
+        }
+        CrashOffer crashOffer(std::move(crashLink));
         if (testMode) {
             session.updateUrl.clear();  // script tests never ask GitHub
         } else if (options.screen != "gallery") {
@@ -412,6 +427,7 @@ int run(const Options& options) {
             }
             ClockLabel::tick(session);  // the header's time, once a minute
             application.update(dt);
+            crashOffer.tick(application, session);
             const double updateMs = millisecondsSince(updateStart);
             if (updateMs > kSlowFrameMs && options.benchFrames == 0 && !testMode) {
                 PF_LOG_INFO("slow update: %.1f ms (events, layout, animations)", updateMs);

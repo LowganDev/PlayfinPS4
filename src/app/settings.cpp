@@ -99,6 +99,8 @@ Settings loadSettings(const std::string& path) {
         settings.subtitleSize = subtitleSize;
     }
     settings.subtitleBackground = jellyfin::json::boolean(root, "subtitleBackground", false);
+    settings.crashReports = jellyfin::json::boolean(root, "crashReports", true);
+    settings.crashSeen = std::max<std::int64_t>(0, jellyfin::json::integer(root, "crashSeen", 0));
     const std::string method = jellyfin::json::string(root, "playMethod");
     if (method == "auto" || method == "direct" || method == "transcode") {
         settings.playMethod = method;
@@ -133,6 +135,8 @@ bool saveSettings(const std::string& path, const Settings& settings) {
     writer.key("playMethod").value(settings.playMethod);
     writer.key("subtitleSize").value(settings.subtitleSize);
     writer.key("subtitleBackground").value(settings.subtitleBackground);
+    writer.key("crashReports").value(settings.crashReports);
+    writer.key("crashSeen").value(settings.crashSeen);
     writer.key("downloadTarget").value(settings.downloadTarget);
     writer.key("recentChannels").array();
     for (const std::string& id : settings.recentChannels) {

@@ -212,8 +212,18 @@ public:
             share_->setValue(ui::tr(session_.signInShared() ? "settings.on" : "settings.off"));
         }
 
+        // requests for titles the server does not have: through the server's extension, or a Seerr connected here
+        seerr_ = column->add<ui::ValueRow>(ui::tr("settings.seerr"), "", [this] { pressSeerr(); });
+        refreshSeerr();
+
         addHeading(*column, ui::tr("settings.about"));
         column->add<ui::ValueRow>(ui::tr("settings.version"), core::version(), nullptr);
+        crashReports_ = column->add<ui::ValueRow>(ui::tr("settings.crash_reports"), "", [this] {
+            session_.settings().crashReports = !session_.settings().crashReports;
+            session_.saveSettings();
+            crashReports_->setValue(ui::tr(session_.settings().crashReports ? "settings.on" : "settings.off"));
+        });
+        crashReports_->setValue(ui::tr(session_.settings().crashReports ? "settings.on" : "settings.off"));
         update_ = column->add<ui::ValueRow>(ui::tr("settings.update"), "", [this] { pressUpdate(); });
         refreshUpdate();
         if (session_.update) {
@@ -232,6 +242,12 @@ public:
         if (!loaded_) {
             loaded_ = true;
             later([this] { loadServer(); });
+            const core::CancelToken token = token_;
+            session_.findRequests([this, token] {
+                if (!token.cancelled()) {
+                    refreshSeerr();
+                }
+            });
         }
     }
 
@@ -276,6 +292,83 @@ private:
             session_.settings().xmltvUrl = url;
             session_.saveSettings();
             session_.tvGuide().refresh();
+        });
+    }
+
+    // ---- requests through Seerr
+
+    void refreshSeerr() {
+        switch (session_.requestsWay()) {
+        case AppSession::RequestsWay::Unknown:
+            seerr_->setValue(connectingSeerr_ ? ui::tr("settings.seerr.connecting") : std::string());
+            break;
+        case AppSession::RequestsWay::Extension:
+            seerr_->setValue(ui::tr("settings.seerr.server"));
+            break;
+        case AppSession::RequestsWay::Direct: {
+            const std::string url = session_.seerrUrl();
+            const std::size_t host = url.find("://");
+            seerr_->setValue(host == std::string::npos ? url : url.substr(host + 3));
+            break;
+        }
+        case AppSession::RequestsWay::None:
+            seerr_->setValue(ui::tr(connectingSeerr_ ? "settings.seerr.connecting" : "settings.seerr.off"));
+            break;
+        }
+    }
+
+    // not connected: Seerr's address on the keyboard, then the sign-in; connected: the choice to disconnect
+    void pressSeerr() {
+        if (connectingSeerr_) {
+            return;
+        }
+        if (session_.requestsWay() == AppSession::RequestsWay::Direct) {
+            ui::Application::current()->showModal(ui::makeDialog(
+                ui::tr("settings.seerr"), session_.seerrUrl(),
+                {{ui::tr("settings.seerr.disconnect"),
+                  [this] {
+                      session_.disconnectSeerr();
+                      refreshSeerr();
+                  }},
+                 {ui::tr("ui.cancel"), [] {}}}));
+            return;
+        }
+        if (session_.requestsWay() != AppSession::RequestsWay::None) {
+            return;
+        }
+        platform::TextInputRequest request;
+        request.title = ui::tr("settings.seerr.address");
+        request.initial = session_.seerrUrl();
+        request.kind = platform::TextInputRequest::Kind::Url;
+        request.maxLength = 300;
+        const core::CancelToken token = token_;
+        ui::Application::current()->requestText(request, [this, token](std::optional<std::string> text) {
+            if (!text || token.cancelled() || core::trimmed(*text).empty()) {
+                return;
+            }
+            const std::string url = seerr::normalizeSeerrUrl(*text);
+            if (url.empty()) {
+                ui::Application::current()->toast(ui::tr("settings.tv_guide.invalid"));
+                return;
+            }
+            connectingSeerr_ = true;
+            refreshSeerr();
+            session_.connectSeerr(url, [this, token](core::Result<core::Unit> connected) {
+                if (token.cancelled()) {
+                    return;
+                }
+                connectingSeerr_ = false;
+                refreshSeerr();
+                const char* message = "settings.seerr.connected";
+                if (!connected.ok()) {
+                    const core::ErrorKind kind = connected.error().kind;
+                    message = kind == core::ErrorKind::UnsupportedServer ? "settings.seerr.quick_connect"
+                              : kind == core::ErrorKind::Unauthorized || kind == core::ErrorKind::NotFound
+                                  ? "settings.seerr.refused"
+                                  : "settings.seerr.unreachable";
+                }
+                ui::Application::current()->toast(ui::tr(message));
+            });
         });
     }
 
@@ -537,9 +630,12 @@ private:
     ui::ValueRow* playMethod_;
     ui::ValueRow* subtitleSize_ = nullptr;
     ui::ValueRow* subtitleBackground_ = nullptr;
+    ui::ValueRow* crashReports_ = nullptr;
     ui::ValueRow* update_ = nullptr;
     ui::ValueRow* guide_ = nullptr;
     ui::ValueRow* share_ = nullptr;
+    ui::ValueRow* seerr_ = nullptr;
+    bool connectingSeerr_ = false;
     bool downloading_ = false;
     bool ready_ = false;  // the package is in /data/pkg
     UpdateBanner* banner_ = nullptr;

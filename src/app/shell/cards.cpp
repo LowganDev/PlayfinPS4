@@ -386,6 +386,11 @@ void ItemCard::show(const jellyfin::Item& item, const std::string& imageUrl, int
     markDirty();
 }
 
+void ItemCard::setSubtitle(const std::string& text) {
+    subtitle_->setText(text);
+    markDirty();
+}
+
 namespace {
 constexpr float kProfileSize = 180;
 }  // namespace

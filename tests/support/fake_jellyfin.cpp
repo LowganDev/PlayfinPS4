@@ -418,9 +418,193 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
             res.status = 401;
         }
     });
-    http.Get("/QuickConnect/Enabled", [](const httplib::Request&, httplib::Response& res) {
-        res.set_content("true", "application/json");
+    http.Get("/QuickConnect/Enabled", [this](const httplib::Request&, httplib::Response& res) {
+        res.set_content(quickConnect_ ? "true" : "false", "application/json");
     });
+    http.Post("/QuickConnect/Authorize", guarded([this](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_param_value("code") != "SEERR1" || req.get_param_value("userId").empty()) {
+            res.status = 404;
+            return;
+        }
+        seerrApproved_ = true;
+        res.set_content("true", "application/json");
+    }));
+
+    // What both ways to Seerr answer, from the recordings: a search, a title, a request
+    const auto seerrFile = [](const std::string& name) { return readFixture("seerr/" + name + ".json"); };
+    const auto seerrSearch = [this, seerrFile](const httplib::Request& req, httplib::Response& res) {
+        const std::string term = req.get_param_value("query");
+        if (term == "many") {  // two pages, a title on both; the known film is on the second
+            res.set_content(req.get_param_value("page") == "2"
+                                ? R"({"page":2,"totalPages":2,"results":[
+                                    {"id":2,"mediaType":"tv","name":"Many Days","voteCount":12},
+                                    {"id":3,"mediaType":"movie","title":"Many","voteCount":9000}]})"
+                                : R"({"page":1,"totalPages":2,"results":[
+                                    {"id":1,"mediaType":"tv","name":"Too Many Cooks","voteCount":40},
+                                    {"id":2,"mediaType":"tv","name":"Many Days","voteCount":12}]})",
+                            "application/json");
+            return;
+        }
+        const std::string name = term == "nothing" ? "search_empty" : term == "show" ? "search_tv"
+                                 : term == "partial" ? "search_partial"
+                                 : seerrRequests_ > 0 ? "search_after" : "search_before";
+        res.set_content(seerrFile(name), "application/json");
+    };
+    const auto seerrTitle = [this, seerrFile](bool film, httplib::Response& res, const std::string& id) {
+        if (id == "1396") {
+            res.set_content(seerrFile("tv_partial"), "application/json");
+            return;
+        }
+        res.set_content(seerrFile(std::string(film ? "movie" : "tv") + (seerrRequests_ > 0 ? "_requested" : "_fresh")),
+                        "application/json");
+    };
+    // 0: granted; 1: asked already; 2: over the account's limit
+    const auto seerrQuota = [this]() {
+        const auto part = [](int left, int limit) {
+            return left < 0 ? std::string(R"({"used":0,"restricted":false})")
+                            : R"({"days":7,"limit":)" + std::to_string(limit) + R"(,"used":)" +
+                                  std::to_string(limit - left) + R"(,"remaining":)" + std::to_string(left) +
+                                  R"(,"restricted":)" + (left == 0 ? "true" : "false") + "}";
+        };
+        return R"({"movie":)" + part(filmsLeft_, 10) + R"(,"tv":)" + part(seasonsLeft_, 10) + "}";
+    };
+    const auto overQuota = [this](const httplib::Request& req) {
+        const auto doc = jellyfin::json::Document::parse(req.body);
+        if (!doc) {
+            return false;
+        }
+        const bool film = jellyfin::json::string(doc->root(), "mediaType") == "movie";
+        if (film) {
+            if (filmsLeft_ < 0) {
+                return false;
+            }
+            if (filmsLeft_ == 0) {
+                return true;
+            }
+            --filmsLeft_;
+            return false;
+        }
+        if (seasonsLeft_ < 0) {
+            return false;
+        }
+        yyjson_val* seasons = jellyfin::json::array(doc->root(), "seasons");
+        const int wanted = seasons != nullptr ? static_cast<int>(yyjson_arr_size(seasons)) : 99;
+        if (wanted > seasonsLeft_) {
+            return true;
+        }
+        seasonsLeft_ -= wanted;
+        return false;
+    };
+    const auto seerrAsk = [this](const httplib::Request& req) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool again = seerrRequestBody_ == req.body;
+        seerrRequestBody_ = req.body;
+        if (!again) {
+            ++seerrRequests_;
+        }
+        return !again;
+    };
+    const auto extension = [this, seerrFile](Handler handler) {
+        return guarded([this, seerrFile, handler](const httplib::Request& req, httplib::Response& res) {
+            if (extension_ == Extension::Absent) {
+                res.status = 404;
+            } else if (extension_ == Extension::Unlinked) {
+                res.status = 404;
+                res.set_content(seerrFile("ext_viewer_request_unlinked"), "application/json");
+            } else {
+                handler(req, res);
+            }
+        });
+    };
+    http.Get("/JellyfinEnhanced/jellyseerr/status", guarded([this, seerrFile](const httplib::Request&, httplib::Response& res) {
+        if (extension_ == Extension::Absent) {
+            res.status = 404;
+            return;
+        }
+        res.set_content(seerrFile("ext_status"), "application/json");
+    }));
+    http.Get("/JellyfinEnhanced/jellyseerr/user-status", guarded([this, seerrFile](const httplib::Request&, httplib::Response& res) {
+        if (extension_ == Extension::Absent) {
+            res.status = 404;
+            return;
+        }
+        res.set_content(seerrFile(extension_ == Extension::Ready ? "ext_user_status" : "ext_viewer_user_status_unlinked"),
+                        "application/json");
+    }));
+    http.Get("/JellyfinEnhanced/jellyseerr/search", extension(seerrSearch));
+    http.Get(R"(/JellyfinEnhanced/jellyseerr/(movie|tv)/(\d+))", extension([seerrTitle](const httplib::Request& req, httplib::Response& res) {
+        seerrTitle(req.matches[1] == "movie", res, req.matches[2]);
+    }));
+    http.Get("/JellyfinEnhanced/jellyseerr/quota", extension([seerrQuota](const httplib::Request&, httplib::Response& res) {
+        res.set_content(seerrQuota(), "application/json");
+    }));
+    http.Post("/JellyfinEnhanced/jellyseerr/request", extension([seerrAsk, seerrFile, overQuota](const httplib::Request& req, httplib::Response& res) {
+        if (overQuota(req)) {
+            res.status = 403;
+            res.set_content(seerrFile("ext_quota_refused"), "application/json");
+        } else if (seerrAsk(req)) {
+            res.set_content(seerrFile("request_created"), "application/json");
+        } else {
+            res.status = 409;
+            res.set_content(seerrFile("ext_request_movie_500_again"), "application/json");
+        }
+    }));
+    const auto seerr = [this, seerrFile](Handler handler) {
+        return [this, seerrFile, handler](const httplib::Request& req, httplib::Response& res) {
+            if (!req.has_header("Cookie")) {
+                res.status = 401;
+                res.set_content(seerrFile("direct_me_signed_out"), "application/json");
+            } else if (req.has_header("Authorization") || req.has_header("X-Jellyfin-User-Id")) {
+                res.status = 400;  // the Jellyfin session must never be sent to Seerr
+            } else if (req.get_header_value("Cookie") != kSeerrCookie || seerrExpired_ || seerrSignedOut_) {
+                res.status = 403;
+                res.set_content(seerrFile("direct_me_after_logout"), "application/json");
+            } else {
+                handler(req, res);
+            }
+        };
+    };
+    http.Post("/api/v1/auth/jellyfin/quickconnect/initiate", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"code":"SEERR1","secret":"seerr-secret"})", "application/json");
+    });
+    http.Post("/api/v1/auth/jellyfin/quickconnect/authenticate", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto doc = jellyfin::json::Document::parse(req.body);
+        if (seerrApproved_ && doc && jellyfin::json::string(doc->root(), "secret") == "seerr-secret") {
+            res.set_header("Set-Cookie", std::string(kSeerrCookie) + "; Path=/; HttpOnly; SameSite=Lax");
+            seerrExpired_ = false;
+            seerrSignedOut_ = false;
+            res.set_content(R"({"id":2,"jellyfinUsername":"demo","permissions":32})", "application/json");
+        } else {
+            res.status = 401;
+            res.set_content(R"({"message":"Quick Connect authorization failed."})", "application/json");
+        }
+    });
+    http.Post("/api/v1/auth/logout", seerr([this](const httplib::Request&, httplib::Response& res) {
+        seerrSignedOut_ = true;
+        res.set_content(R"({"status":"ok"})", "application/json");
+    }));
+    http.Get("/api/v1/search", seerr(seerrSearch));
+    http.Get(R"(/api/v1/(movie|tv)/(\d+))", seerr([seerrTitle](const httplib::Request& req, httplib::Response& res) {
+        seerrTitle(req.matches[1] == "movie", res, req.matches[2]);
+    }));
+    http.Get("/api/v1/auth/me", seerr([](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"permissions":32,"id":2,"jellyfinUsername":"demo"})", "application/json");
+    }));
+    http.Get("/api/v1/user/2/quota", seerr([seerrQuota](const httplib::Request&, httplib::Response& res) {
+        res.set_content(seerrQuota(), "application/json");
+    }));
+    http.Post("/api/v1/request", seerr([seerrAsk, seerrFile, overQuota](const httplib::Request& req, httplib::Response& res) {
+        if (overQuota(req)) {
+            res.status = 403;
+            res.set_content(seerrFile("quota_refused"), "application/json");
+        } else if (seerrAsk(req)) {
+            res.status = 201;
+            res.set_content(seerrFile("request_created"), "application/json");
+        } else {
+            res.status = 409;
+            res.set_content(seerrFile("direct_request_movie_28_again"), "application/json");
+        }
+    }));
     http.Post("/QuickConnect/Initiate", fixture("quickconnect.json"));
     http.Get("/QuickConnect/Connect", [this](const httplib::Request& req, httplib::Response& res) {
         if (req.get_param_value("secret") != "qc-secret") {
@@ -701,6 +885,11 @@ std::string FakeJellyfin::timerBody() const {
 std::string FakeJellyfin::playbackInfoBody() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return playbackInfoBody_;
+}
+
+std::string FakeJellyfin::seerrRequestBody() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return seerrRequestBody_;
 }
 
 FakeJellyfin::Seen FakeJellyfin::last() const {

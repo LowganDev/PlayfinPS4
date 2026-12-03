@@ -470,3 +470,36 @@ TEST_CASE("without a background image the frame is cleared to the theme's backgr
     CHECK(clear.b == ui::theme().background.b);
     CHECK(clear.a == 255);
 }
+
+TEST_CASE("a dialog's two buttons sit side by side when they fit in the card, one under the other when they do not") {
+    Rig rig;
+    rig.app->push(std::make_unique<ButtonsScreen>());
+    rig.frames();
+    rig.app->showModal(ui::makeDialog("Title", "Message", {{"Yes", [] {}}, {"No", [] {}}}));
+    rig.frames(3);
+    ui::View* yes = rig.app->focus().focused();
+    rig.app->handle(press(Action::Right));
+    rig.frames();
+    ui::View* no = rig.app->focus().focused();
+    REQUIRE(yes != nullptr);
+    REQUIRE(no != yes);
+    CHECK(yes->absoluteFrame().y == no->absoluteFrame().y);
+    CHECK(no->absoluteFrame().x > yes->absoluteFrame().x);
+    rig.app->closeModal();
+    rig.frames();
+
+    const std::string first(60, 'a');
+    const std::string second(70, 'b');
+    rig.app->showModal(ui::makeDialog("Title", "Message", {{first, [] {}}, {second, [] {}}}));
+    rig.frames(3);
+    ui::View* top = rig.app->focus().focused();
+    rig.app->handle(press(Action::Down));
+    rig.frames();
+    ui::View* bottom = rig.app->focus().focused();
+    REQUIRE(top != nullptr);
+    REQUIRE(bottom != top);
+    const ui::Rect card = top->parent()->parent()->absoluteFrame();
+    CHECK(bottom->absoluteFrame().y > top->absoluteFrame().y);
+    CHECK(bottom->absoluteFrame().x == top->absoluteFrame().x);
+    CHECK(bottom->absoluteFrame().x + bottom->absoluteFrame().width <= card.x + card.width);
+}

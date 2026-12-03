@@ -34,6 +34,8 @@ public:
     explicit ItemCard(bool wide) : ItemCard(shapeOf(wide)) {}
     ~ItemCard() override;
     void show(const jellyfin::Item& item, const std::string& imageUrl, int utcOffsetMinutes);
+    // Another line under the title than the item's own (after show()).
+    void setSubtitle(const std::string& text);
     const jellyfin::Item& item() const { return item_; }  // the one shown (empty before show())
     std::function<void()> onPress;
     float focusProgress() const { return focus_; }

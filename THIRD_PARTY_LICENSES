@@ -21,6 +21,11 @@ stb (stb_image, stb_truetype, stb_image_write) — public domain or MIT (stb.txt
 yyjson 0.13.0 — MIT licence (yyjson.txt)
   Copyright (c) 2020 YaoYuan. https://github.com/ibireme/yyjson
 
+QR Code generator library (C++) 1.8.0 — MIT licence (qrcodegen.txt)
+  Copyright (c) Project Nayuki. https://www.nayuki.io/page/qr-code-generator-library
+  third_party/qrcodegen, unmodified, from https://github.com/nayuki/QR-Code-generator at tag v1.8.0
+  (720f62bddb7226106071d4728c292cb1df519ceb).
+
 libcurl 8.22.0 — curl licence, MIT-like (curl.txt)
   Copyright (c) Daniel Stenberg and many contributors. https://curl.se
 

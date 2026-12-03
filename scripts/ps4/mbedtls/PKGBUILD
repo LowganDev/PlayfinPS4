@@ -2,7 +2,7 @@
 
 pkgname=ps4-openorbis-mbedtls
 pkgver=3.6.7
-pkgrel=1
+pkgrel=2
 pkgdesc='An open source, portable, easy to use, readable and flexible SSL library'
 arch=('any')
 url='https://tls.mbed.org'
@@ -18,6 +18,12 @@ build() {
   cd mbedtls-$pkgver
 
   sed -i '/#if (defined(__FreeBSD__) || defined(__NetBSD__)) && !defined(HAVE_GETRANDOM)/s/$/ \&\& !defined(__PS4__)/' library/entropy_poll.c
+
+  # Thread safety: curl's mbedTLS back end keeps one random generator for every connection, and TLS 1.3 goes
+  # through PSA's global state; both are only safe across threads when mbedTLS locks them itself. Without this, two
+  # handshakes at the same instant free the entropy accumulator twice and the application closes.
+  python3 scripts/config.py set MBEDTLS_THREADING_C
+  python3 scripts/config.py set MBEDTLS_THREADING_PTHREAD
 
   source /opt/pacbrew/ps4/openorbis/ps4vars.sh
 

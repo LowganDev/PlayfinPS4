@@ -1,0 +1,1 @@
+{"error":true,"code":"UpstreamError","httpStatus":409,"message":"Seerr returned 409 from http://seerr.example:5055/api/v1/request.","url":"http://seerr.example:5055/api/v1/request"}

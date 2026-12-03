@@ -171,6 +171,15 @@ public:
     // Authenticated GET of a URL of this server (images); refuses any other host.
     core::Result<std::string> fetch(const std::string& url, const core::CancelToken& token = {}) const;
 
+    // A route a server plugin adds (the path from the server's root), with the user's session: the answer whatever
+    // its status (the caller reads it), an error only when the server could not be reached.
+    // `timeoutMs`: the whole exchange's limit (0: the usual one).
+    core::Result<net::HttpResponse> plugin(const char* method, const std::string& pathAndQuery, const std::string& body,
+                                           const core::CancelToken& token = {}, long timeoutMs = 0) const;
+    // Approves a Quick Connect code as the signed-in user (what one does in Jellyfin's own "Quick Connect" page):
+    // another application that showed the code is then signed in as this user.
+    core::Result<bool> quickConnectAuthorize(const std::string& code, const core::CancelToken& token = {}) const;
+
 private:
     core::Result<net::HttpResponse> request(const char* method, const std::string& pathAndQuery,
                                             const std::string& body, const core::CancelToken& token,

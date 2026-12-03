@@ -68,6 +68,9 @@ TEST_CASE("servers, pins and users survive a round trip") {
     StoredUser& user = upsertUser(server, "u1");
     user.name = "demo";
     user.token = "tok";
+    server.seerrUrl = "http://seerr.lan:5055";
+    user.seerrCookie = "connect.sid=s%3Aabc";
+    upsertUser(server, "u2").token = "tok2";
     data.profiles.push_back({"1001", "srv", "u1"});
     data.sharedServerId = "srv";
     data.sharedUserId = "u1";
@@ -86,8 +89,11 @@ TEST_CASE("servers, pins and users survive a round trip") {
     CHECK(back.lastUrl == "https://media.example.com");
     CHECK(back.urls == std::vector<std::string>{"https://media.example.com", "http://192.168.1.2:8096"});
     CHECK(back.pin == "sha256//abc=");
-    REQUIRE(back.users.size() == 1);
+    REQUIRE(back.users.size() == 2);
     CHECK(back.users[0].token == "tok");
+    CHECK(back.seerrUrl == "http://seerr.lan:5055");
+    CHECK(back.users[0].seerrCookie == "connect.sid=s%3Aabc");
+    CHECK(back.users[1].seerrCookie.empty());
     CHECK(loaded.value().lastServerId == "srv");
     CHECK(loaded.value().lastUserId == "u1");
 }

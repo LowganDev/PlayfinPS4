@@ -25,6 +25,9 @@ if(PLAYFIN_SANITIZE OR PLAYFIN_FUZZ)
     target_compile_options(stb PRIVATE -fno-sanitize=shift)
 endif()
 
+add_library(qrcodegen STATIC qrcodegen/qrcodegen.cpp)
+target_include_directories(qrcodegen SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/qrcodegen)
+
 add_library(yyjson STATIC yyjson/yyjson.c)
 target_include_directories(yyjson SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/yyjson)
 

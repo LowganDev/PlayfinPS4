@@ -28,6 +28,8 @@
 - **Themes:** Playfin's own look or one of five in the style of ElegantFin, Ultrachromic, Abyss, Zesty and
   Finimalism, with the accent colour of your choice.
 - **A preview while seeking** (the server's trickplay pictures) and the **playback speed**, from 0.5× to 2×.
+- **Requests:** a film or a series the server does not have yet is asked for from the search, through Seerr
+  (with the Jellyfin Enhanced plugin, or your Seerr's address in the settings).
 - **USB drives:** videos and music played straight from a USB drive, and downloads saved to it.
 - **Your TV's remote:** with HDMI-CEC, Playfin answers the TV's remote, no controller needed (turn on "Enable
   HDMI Device Link" in the PS4's settings).

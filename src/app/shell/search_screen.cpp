@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <vector>
@@ -7,6 +8,7 @@
 #include "app/shell/chrome.hpp"
 #include "app/shell/format.hpp"
 #include "app/shell/nav_bar.hpp"
+#include "app/shell/request_sheet.hpp"
 #include "app/shell/screen.hpp"
 #include "app/shell/screens.hpp"
 #include "core/utf.hpp"
@@ -51,6 +53,15 @@ jellyfin::ItemQuery searchQuery(const std::string& term, const std::vector<std::
     return query;
 }
 
+// how a title of the library and one Seerr found are told to be the same: the name without its case, and the year
+std::string titleKey(const std::string& name, int year) {
+    std::string key;
+    for (const char c : name) {
+        key += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return key + "|" + std::to_string(year);
+}
+
 constexpr float kTypingPauseMs = 400;  // the search starts this long after the last key
 
 class SearchScreen : public ShellScreen {
@@ -89,8 +100,18 @@ public:
         results_ = column_->add<ui::Box>(ui::Axis::Column);
         results_->width = ui::SizeSpec::fill();
         results_->gap = ui::theme().rowGap;
+        // under the library's results: what Seerr finds that the library does not have (when requests can be made)
+        requests_ = column_->add<ui::Box>(ui::Axis::Column);
+        requests_->width = ui::SizeSpec::fill();
         scroll_->setContent(std::move(content));
         showRecent();
+        const core::CancelToken token = token_;
+        session_.findRequests([this, token] {
+            // known after a first search was started: that search gets its row now
+            if (!token.cancelled() && !lastTerm_.empty() && requestsDone_ && !requestsAsked_) {
+                askRequests(lastTerm_);
+            }
+        });
     }
 
 private:
@@ -200,6 +221,16 @@ private:
         ++generation_;
         keepFocusOutOf(results_);
         results_->clearChildren();
+        keepFocusOutOf(requests_);
+        requests_->clearChildren();
+        libraryKeys_.clear();
+        requestTitles_.clear();
+        libraryDone_ = false;
+        libraryAny_ = false;
+        libraryFailed_.clear();
+        requestsDone_ = true;
+        requestsAsked_ = false;
+        requestsAny_ = false;
         if (probe.recentSearches.empty()) {  // nothing but spaces
             lastTerm_.clear();
             status_->visible = false;
@@ -240,6 +271,83 @@ private:
                     show(term, std::move(data));
                 }
             });
+        askRequests(term);
+    }
+
+    // ---- titles the server does not have, found by Seerr
+
+    void askRequests(const std::string& term) {
+        const auto requests = session_.requests();
+        if (!requests || filterIndex_ > 1) {  // films and series only
+            return;
+        }
+        requestsAsked_ = true;
+        requestsDone_ = false;
+        const core::CancelToken token = token_;
+        const int generation = generation_;
+        const int filter = filterIndex_;
+        const std::string& tag = ui::translator().language();
+        const std::string language = tag.empty() ? std::string("en") : tag;
+        run<seerr::SearchAnswer>(
+            [requests, term, language, token] { return requests->search(term, language, token); },
+            [this, generation, filter](seerr::SearchAnswer answer) {
+                if (generation != generation_) {
+                    return;
+                }
+                for (seerr::Title& title : answer.titles) {
+                    const bool wanted = filter < 0 || (filter == 0) == (title.kind == seerr::Kind::Movie);
+                    // a series the library has only in part stays: its missing seasons can be asked for
+                    const bool partial = title.state == seerr::State::Partial;
+                    const bool there = (!title.jellyfinId.empty() && !partial) ||
+                                       title.state == seerr::State::Available || title.state == seerr::State::Blocked;
+                    if (wanted && !there && title.tmdbId > 0 && !title.name.empty()) {
+                        requestTitles_.push_back(std::move(title));
+                    }
+                }
+                requestsDone_ = true;
+                showRequests();
+            });
+    }
+
+    // once both searches answered: the titles the library's own results do not already show
+    void showRequests() {
+        if (!libraryDone_ || !requestsDone_) {
+            return;
+        }
+        std::vector<seerr::Title> titles;
+        for (const seerr::Title& title : requestTitles_) {
+            const bool known = std::find(libraryKeys_.begin(), libraryKeys_.end(), titleKey(title.name, title.year)) !=
+                               libraryKeys_.end();
+            if ((!known || title.state == seerr::State::Partial) && static_cast<int>(titles.size()) < kRowItems) {
+                titles.push_back(title);
+            }
+        }
+        keepFocusOutOf(requests_);
+        requests_->clearChildren();
+        requestsAny_ = !titles.empty();
+        if (requestsAny_) {
+            addRequestsRow(*requests_, *this, std::move(titles));
+            ui::revealChildren(*requests_, 0);
+        }
+        refreshStatus();
+    }
+
+    void refreshStatus() {
+        if (libraryAny_ || requestsAny_) {
+            status_->visible = false;
+            return;
+        }
+        status_->visible = true;
+        if (!libraryDone_ || !requestsDone_) {  // one of the two searches has not answered: nothing is known yet
+            status_->setText(ui::tr("shell.loading"));
+            status_->color = ui::theme().textSecondary;
+        } else if (!libraryFailed_.empty()) {
+            status_->setText(libraryFailed_);
+            status_->color = ui::theme().error;
+        } else {
+            status_->setText(ui::tr("shell.search.none", {lastTerm_}));
+            status_->color = ui::theme().textSecondary;
+        }
     }
 
     void rememberSearch() {
@@ -249,7 +357,7 @@ private:
         }
     }
 
-    void show(const std::string& term, SearchData data) {
+    void show(const std::string&, SearchData data) {
         auto open = [this](const jellyfin::Item& item) {
             rememberSearch();
             openItem(session_, item);
@@ -262,20 +370,22 @@ private:
                 failure = &data[i].error();
                 continue;
             }
+            for (const jellyfin::Item& item : data[i].value().items) {
+                if (item.type == jellyfin::ItemType::Movie || item.type == jellyfin::ItemType::Series) {
+                    libraryKeys_.push_back(titleKey(item.name, item.productionYear));
+                }
+            }
             if (!data[i].value().items.empty()) {
                 addItemRow(*results_, ui::tr(kind.title), session_, data[i].value().items, kind.shape, open);
                 any = true;
             }
         }
-        if (any) {
-            status_->visible = false;
-        } else if (failure != nullptr) {
-            status_->setText(errorText(*failure));
-            status_->color = ui::theme().error;
-        } else {
-            status_->setText(ui::tr("shell.search.none", {term}));
-        }
+        libraryDone_ = true;
+        libraryAny_ = any;
+        libraryFailed_ = !any && failure != nullptr ? errorText(*failure) : std::string();
+        refreshStatus();
         ui::revealChildren(*results_, 0);
+        showRequests();
     }
 
     ui::VScroll* scroll_;
@@ -284,6 +394,15 @@ private:
     ui::Label* status_;
     ui::Box* recent_;
     ui::Box* results_;
+    ui::Box* requests_ = nullptr;
+    std::vector<std::string> libraryKeys_;      // the films and series the library's search showed (titleKey)
+    std::vector<seerr::Title> requestTitles_;   // what Seerr found for the current search
+    bool libraryDone_ = false;
+    bool libraryAny_ = false;
+    std::string libraryFailed_;
+    bool requestsDone_ = true;   // false while Seerr's search is awaited
+    bool requestsAsked_ = false;
+    bool requestsAny_ = false;
     ui::Label* filter_;
     int filterIndex_ = -1;  // -1: every kind
     std::string lastTerm_;

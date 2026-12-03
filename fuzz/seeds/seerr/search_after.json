@@ -1,0 +1,75 @@
+{
+ "page": 1,
+ "totalPages": 1,
+ "totalResults": 9,
+ "results": [
+  {
+   "id": 28,
+   "mediaType": "movie",
+   "title": "Apocalypse Now",
+   "releaseDate": "1979-05-19",
+   "posterPath": "/gQB8Y5RCMkv2zwzFHbUJX3kAhvA.jpg",
+   "overview": "At the height of the Vietnam war, Captain Benjamin Willard i",
+   "mediaInfo": {
+    "status": 2,
+    "jellyfinMediaId": null
+   }
+  },
+  {
+   "id": 84880,
+   "mediaType": "tv",
+   "name": "Now Apocalypse",
+   "firstAirDate": "2019-03-10",
+   "posterPath": "/hCjy2VzLM4tkUJ62DAFCkdq0LHM.jpg",
+   "overview": "This surreal, coming-of-age comedy series follows Ulysses an"
+  },
+  {
+   "id": 473073,
+   "mediaType": "movie",
+   "title": "Apocalypse Now Now",
+   "releaseDate": "2017-08-29",
+   "posterPath": "/g18KrOZjITOlHSEMWTgUpCyAvEf.jpg",
+   "overview": "Snarky, monster-porn-dealing teen, Baxter Zevcenko, might be"
+  },
+  {
+   "id": 17153,
+   "mediaType": "tv",
+   "name": "Surf Now Apocalypse Later",
+   "firstAirDate": "",
+   "posterPath": null,
+   "overview": ""
+  },
+  {
+   "id": 276872,
+   "mediaType": "movie",
+   "title": "Zombie Apocalypse Now: A Zombie Hunter",
+   "releaseDate": "2008-03-01",
+   "posterPath": "/6JcEkAVG8GwK7ZsTjVUl0tQQryh.jpg",
+   "overview": "In a city crowded with zombies, a sexual deviant is recogniz"
+  },
+  {
+   "id": 613970,
+   "mediaType": "movie",
+   "title": "Dutch Angle: Chas Gerretsen & Apocalypse Now",
+   "releaseDate": "2019-06-22",
+   "posterPath": "/m6DwO6RKD48UdboX9hhCwJtAMtp.jpg",
+   "overview": "In the 1970s, Dutch photographer Charles ‘Chas’ Gerretsen su"
+  },
+  {
+   "id": 1177792,
+   "mediaType": "movie",
+   "title": "Daliso Chaponda - Apocalypse Not Now",
+   "releaseDate": "2020-07-09",
+   "posterPath": "/vgmGsGXoa7uvu1FhFajyKsC6uik.jpg",
+   "overview": "Finalist of Britain’s Got Talent and star of BBC Radio 4’s C"
+  },
+  {
+   "id": 1444439,
+   "mediaType": "movie",
+   "title": "Short Cuts : Apocalypse Now de Francis Ford Coppola",
+   "releaseDate": "",
+   "posterPath": "/ehzOlOdI0isaQ6FjHGrrSazEmJu.jpg",
+   "overview": "Lorenzo Recio revisits Francis Ford Coppola's masterpiece, \""
+  }
+ ]
+}

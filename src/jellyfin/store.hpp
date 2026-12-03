@@ -11,6 +11,7 @@ struct StoredUser {
     std::string id;
     std::string name;
     std::string token;  // never a password
+    std::string seerrCookie;  // this user's session at the server's Seerr ("connect.sid=…"), when connected
 };
 
 struct StoredServer {
@@ -19,6 +20,7 @@ struct StoredServer {
     std::vector<std::string> urls;  // most recent first, at most 5
     std::string lastUrl;
     std::string pin;  // "sha256//…" when the user trusted a certificate
+    std::string seerrUrl;  // a Seerr reached directly for this server's users (empty: none)
     std::vector<StoredUser> users;
 };
 

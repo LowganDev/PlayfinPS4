@@ -8,7 +8,7 @@ if(PLATFORM_PS4 AND NOT CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{OPENORBIS}/cmake/ps4.cmake" CACHE FILEPATH "")
 endif()
 
-project(Playfin VERSION 2.3.3 LANGUAGES C CXX)
+project(Playfin VERSION 2.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,7 @@ add_subdirectory(third_party)
 add_library(playfin_base STATIC
     src/core/boot_trace.cpp
     src/core/signals.cpp
+    src/core/crash_log.cpp
     src/core/version.cpp
     src/core/redact.cpp
     src/core/data_dir.cpp
@@ -76,6 +77,8 @@ add_library(playfin_jellyfin STATIC
     src/net/crypto.cpp
     src/jellyfin/json.cpp
     src/jellyfin/models.cpp
+    src/seerr/parse.cpp
+    src/seerr/backend.cpp
     src/net/http.cpp
     src/net/ftp.cpp
     src/jellyfin/client.cpp
@@ -139,6 +142,7 @@ playfin_set_warnings(playfin_platform)
 # UI toolkit: depends on the platform layer only (never on the Jellyfin library)
 add_library(playfin_ui STATIC
     src/ui/theme.cpp
+    src/ui/qr_view.cpp
     src/ui/halo.cpp
     src/ui/sprites.cpp
     src/ui/animation.cpp
@@ -160,6 +164,7 @@ add_library(playfin_ui STATIC
     src/ui/nvg_backend.cpp
 )
 target_link_libraries(playfin_ui PUBLIC playfin_platform yyjson)
+target_link_libraries(playfin_ui PRIVATE qrcodegen)
 playfin_set_warnings(playfin_ui)
 
 # video playback: libmpv with its software renderer (no UI)
@@ -183,10 +188,13 @@ add_library(playfin_core STATIC
     src/app/app.cpp
     src/app/gallery.cpp
     src/app/settings.cpp
+    src/app/crash_report.cpp
     src/app/update.cpp
     src/app/shell/browse_screens.cpp
+    src/app/shell/crash_dialog.cpp
     src/app/shell/person_screen.cpp
     src/app/shell/peek.cpp
+    src/app/shell/request_sheet.cpp
     src/app/shell/library_order_screen.cpp
     src/app/shell/downloads.cpp
     src/app/shell/tv_guide.cpp
@@ -253,7 +261,7 @@ endif()
 
 if(PLAYFIN_FUZZ)
     enable_testing()
-    foreach(name models discovery url redact raster image xmltv)
+    foreach(name models discovery url redact raster image xmltv crash_log seerr)
         add_executable(fuzz_${name} fuzz/fuzz_${name}.cpp)
         target_link_libraries(fuzz_${name} PRIVATE playfin_jellyfin playfin_render playfin_ui)
         target_link_options(fuzz_${name} PRIVATE -fsanitize=fuzzer)

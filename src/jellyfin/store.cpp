@@ -58,6 +58,7 @@ bool parseData(std::string_view text, StoreData& data) {
         server.urls = json::strings(entry, "urls");
         server.lastUrl = json::string(entry, "lastUrl");
         server.pin = json::string(entry, "pin");
+        server.seerrUrl = json::string(entry, "seerrUrl");
         if (yyjson_val* users = json::array(entry, "users")) {
             yyjson_arr_iter userIter = yyjson_arr_iter_with(users);
             yyjson_val* userEntry = nullptr;
@@ -69,6 +70,7 @@ bool parseData(std::string_view text, StoreData& data) {
                 }
                 user.name = json::string(userEntry, "name");
                 user.token = json::string(userEntry, "token");
+                user.seerrCookie = json::string(userEntry, "seerrCookie");
                 server.users.push_back(std::move(user));
             }
         }
@@ -105,6 +107,9 @@ std::string serialize(const StoreData& data) {
         addString(doc, object, "name", server.name);
         addString(doc, object, "lastUrl", server.lastUrl);
         addString(doc, object, "pin", server.pin);
+        if (!server.seerrUrl.empty()) {
+            addString(doc, object, "seerrUrl", server.seerrUrl);
+        }
         yyjson_mut_val* urls = yyjson_mut_obj_add_arr(doc, object, "urls");
         for (const std::string& url : server.urls) {
             yyjson_mut_arr_add_strncpy(doc, urls, url.data(), url.size());
@@ -115,6 +120,9 @@ std::string serialize(const StoreData& data) {
             addString(doc, userObject, "id", user.id);
             addString(doc, userObject, "name", user.name);
             addString(doc, userObject, "token", user.token);
+            if (!user.seerrCookie.empty()) {
+                addString(doc, userObject, "seerrCookie", user.seerrCookie);
+            }
         }
     }
     std::size_t length = 0;

@@ -5,6 +5,7 @@ SDL2|2.0.18|Zlib|sdl2.txt|SDL2
 NanoVG and fontstash|2019 (memononen/nanovg)|Zlib|nanovg.txt|nanovg
 stb (stb_image, stb_truetype, stb_image_write)|stb_image 2.30, stb_truetype 1.24, stb_image_write 1.16|MIT or public domain|stb.txt|stb
 yyjson|0.13.0|MIT|yyjson.txt|yyjson
+QR Code generator library|1.8.0|MIT|qrcodegen.txt|qrcodegen
 libcurl|8.22.0|curl|curl.txt|curl
 Mbed TLS|3.6.7|Apache-2.0|mbedtls.txt,Apache-2.0.txt|mbedcrypto,mbedtls,mbedx509
 FFmpeg|7.1.5|LGPL-3.0-or-later|ffmpeg.txt,LGPL-3.0.txt|avcodec,avfilter,avformat,avutil,swresample,swscale

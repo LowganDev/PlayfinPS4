@@ -1,0 +1,71 @@
+{
+ "page": 1,
+ "totalPages": 1,
+ "totalResults": 9,
+ "results": [
+  {
+   "id": 28,
+   "mediaType": "movie",
+   "title": "Apocalypse Now",
+   "releaseDate": "1979-05-19",
+   "posterPath": "/scaiAT7I2KZ2GAeMvoU6Ro1515J.jpg",
+   "overview": "Cloîtré dans une chambre d'hôtel de Saïgon, le jeune capitai"
+  },
+  {
+   "id": 84880,
+   "mediaType": "tv",
+   "name": "Now Apocalypse",
+   "firstAirDate": "2019-03-10",
+   "posterPath": "/hCjy2VzLM4tkUJ62DAFCkdq0LHM.jpg",
+   "overview": "Ulysses et ses amis Carly, Ford et Severine sont en quête d'"
+  },
+  {
+   "id": 473073,
+   "mediaType": "movie",
+   "title": "Apocalypse Now Now",
+   "releaseDate": "2017-08-29",
+   "posterPath": "/g18KrOZjITOlHSEMWTgUpCyAvEf.jpg",
+   "overview": ""
+  },
+  {
+   "id": 17153,
+   "mediaType": "tv",
+   "name": "Surf Now Apocalypse Later",
+   "firstAirDate": "",
+   "posterPath": null,
+   "overview": ""
+  },
+  {
+   "id": 613970,
+   "mediaType": "movie",
+   "title": "Dutch Angle: Chas Gerretsen & Apocalypse Now",
+   "releaseDate": "2019-06-22",
+   "posterPath": "/m6DwO6RKD48UdboX9hhCwJtAMtp.jpg",
+   "overview": ""
+  },
+  {
+   "id": 1177792,
+   "mediaType": "movie",
+   "title": "Daliso Chaponda - Apocalypse Not Now",
+   "releaseDate": "2020-07-09",
+   "posterPath": "/vgmGsGXoa7uvu1FhFajyKsC6uik.jpg",
+   "overview": ""
+  },
+  {
+   "id": 1444439,
+   "mediaType": "movie",
+   "title": "Short Cuts : Apocalypse Now de Francis Ford Coppola",
+   "releaseDate": "",
+   "posterPath": "/ehzOlOdI0isaQ6FjHGrrSazEmJu.jpg",
+   "overview": "Lorenzo Recio a réalisé plusieurs courts métrages d’animatio"
+  },
+  {
+   "id": 1507696,
+   "mediaType": "movie",
+   "title": "Apocalypse Z : Nouveau Monde",
+   "releaseDate": "2026-10-09",
+   "posterPath": "/hQaxPNX2He3K8bupE0JSX48XNY8.jpg",
+   "overview": "Depuis l'apparition du virus TSJ, les îles Canaries sont dev"
+  }
+ ]
+}

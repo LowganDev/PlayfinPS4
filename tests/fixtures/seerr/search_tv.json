@@ -1,0 +1,52 @@
+{
+ "page": 1,
+ "totalPages": 1,
+ "totalResults": 6,
+ "results": [
+  {
+   "id": 62560,
+   "mediaType": "tv",
+   "name": "Mr. Robot",
+   "firstAirDate": "2015-06-24",
+   "posterPath": "/kv1nRqgebSsREnd7vdC2pSGjpLo.jpg",
+   "overview": "Elliot est un jeune programmeur anti-social qui souffre d'un"
+  },
+  {
+   "id": 67088,
+   "mediaType": "tv",
+   "name": "Mr. Robot Digital After Show",
+   "firstAirDate": "2016-07-20",
+   "posterPath": "/1BS8oN0AbWnOWOPLv49gfwrrpO2.jpg",
+   "overview": ""
+  },
+  {
+   "id": 2777420,
+   "mediaType": "person",
+   "name": "Mr. Robot (Francis Norman)"
+  },
+  {
+   "id": 1624040,
+   "mediaType": "movie",
+   "title": "Mr. Robot: Behind the Mask",
+   "releaseDate": "",
+   "posterPath": null,
+   "overview": ""
+  },
+  {
+   "id": 1423642,
+   "mediaType": "movie",
+   "title": "Mr. Robot_dec0d3d.doc",
+   "releaseDate": "2016-06-20",
+   "posterPath": "/z8u18GruegIcHIc1bjyoBAagCz8.jpg",
+   "overview": ""
+  },
+  {
+   "id": 1414052,
+   "mediaType": "movie",
+   "title": "미스터 로봇",
+   "releaseDate": "2025-04-04",
+   "posterPath": "/mYrvYxOVS6r4C3WSe2TG2CQosY.jpg",
+   "overview": ""
+  }
+ ]
+}

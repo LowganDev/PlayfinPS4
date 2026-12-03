@@ -60,6 +60,23 @@ TEST_CASE("GET returns the status and the body") {
     CHECK(result.value().contentType.find("text/plain") == 0);
 }
 
+TEST_CASE("the cookies a response sets are given, as name=value without their attributes") {
+    FakeServer server;
+    server.http().Get("/in", [](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Set-Cookie", "connect.sid=s%3Aabc.def; Path=/; Expires=Fri, 01 Jan 2027 05:47:18 GMT; HttpOnly");
+        res.set_content("ok", "text/plain");
+    });
+    server.http().Get("/none", [](const httplib::Request&, httplib::Response& res) { res.set_content("ok", "text/plain"); });
+    server.start();
+    const HttpClient client(testConfig());
+    const auto in = client.send(get(server.baseUrl() + "/in"));
+    REQUIRE(in.ok());
+    CHECK(in.value().setCookies == std::vector<std::string>{"connect.sid=s%3Aabc.def"});
+    const auto none = client.send(get(server.baseUrl() + "/none"));  // the same pooled handle: nothing left over
+    REQUIRE(none.ok());
+    CHECK(none.value().setCookies.empty());
+}
+
 TEST_CASE("POST and DELETE send their method, body and headers") {
     FakeServer server;
     server.http().Post("/echo", [](const httplib::Request& req, httplib::Response& res) {

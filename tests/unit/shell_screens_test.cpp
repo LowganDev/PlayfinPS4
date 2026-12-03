@@ -23,6 +23,7 @@
 #include "app/shell/screensaver.hpp"
 #include "app/shell/session.hpp"
 #include "app/shell/theme_backdrop.hpp"
+#include "app/shell/crash_dialog.hpp"
 #include "app/shell/trickplay_preview.hpp"
 #include "app/shell/tv_guide.hpp"
 #include "app/shell/usb.hpp"
@@ -42,6 +43,7 @@
 #include "ui/theme.hpp"
 #include "ui/video_source.hpp"
 #include "ui/scroll.hpp"
+#include "ui/qr_view.hpp"
 #include "ui/widgets.hpp"
 
 using namespace playfin;
@@ -79,6 +81,7 @@ struct Shell {
         REQUIRE(session.load().ok());
         session.synchronous = true;
         session.discovery = false;
+        session.tmdbPosters = false;
         // downloads keep 512 MB free: the tests must not depend on this computer's disk (a test sets its own)
         session.downloadsFreeSpace = [] { return std::int64_t{64} * 1024 * 1024 * 1024; };
         session.licensesDir = std::string(PLAYFIN_SOURCE_DIR) + "/resources/licenses";
@@ -3802,4 +3805,402 @@ TEST_CASE("settings: the subtitles' size and background are chosen and saved") {
     CHECK(s.shell.session.settings().subtitleBackground);
     CHECK(app::loadSettings(s.shell.dir.path + "/settings.json").subtitleSize == "large");
     CHECK(app::loadSettings(s.shell.dir.path + "/settings.json").subtitleBackground);
+}
+
+TEST_CASE("after a crash the next start offers a QR code to report it; 'Don't ask again' turns that off") {
+    const std::string crash =
+        "crash: Playfin 2.4.0 time 1795980287 signal 11 base 0x400000 address 0x0 rip 0x40008f rsp 0x1 rbp 0x2\n"
+        "context: 0x0\nstack: 0x1474925 0x400050\n";
+    HomeShell h;
+    REQUIRE(app::offerCrashReport(h.shell.session, crash, {"13.52", false}));
+    h.shell.frames(5);
+    REQUIRE(h.shell.application->hasModal());
+    CHECK(showsSomewhere(*h.shell.application, "It seems Playfin has crashed"));
+    auto* code = dynamic_cast<ui::QrView*>(anyNamed(h.shell.application->root(), "qr code"));
+    REQUIRE(code != nullptr);
+    CHECK(code->valid());
+    CHECK(code->modules() <= 85);
+    // shown once: the crash is passed already (the app may be closed on the dialog), saved
+    CHECK(h.shell.session.settings().crashSeen == static_cast<std::int64_t>(crash.size()));
+    CHECK(app::loadSettings(h.shell.dir.path + "/settings.json").crashSeen == static_cast<std::int64_t>(crash.size()));
+    // "Not now" (the second button): closed; the same crash is never brought up again, the offers stay on
+    h.shell.press(Action::Down);
+    h.shell.press(Action::Confirm);
+    h.shell.frames(3);
+    CHECK_FALSE(h.shell.application->hasModal());
+    CHECK(h.shell.session.settings().crashReports);
+    CHECK_FALSE(app::offerCrashReport(h.shell.session, crash, {"13.52", false}));
+    // a second crash, and this time "Don't ask again" (the third button)
+    const std::string two = crash + crash;
+    REQUIRE(app::offerCrashReport(h.shell.session, two, {"13.52", false}));
+    h.shell.frames(5);
+    h.shell.press(Action::Down);
+    h.shell.press(Action::Down);
+    h.shell.press(Action::Confirm);
+    h.shell.frames(3);
+    CHECK_FALSE(h.shell.application->hasModal());
+    CHECK_FALSE(h.shell.session.settings().crashReports);
+    CHECK_FALSE(app::offerCrashReport(h.shell.session, two + crash, {"13.52", false}));
+    // read back by a new session: the choice and what was seen were saved
+    app::AppSession again(testHttp(), h.shell.dir.path + "/servers.json", h.shell.dir.path + "/settings.json");
+    REQUIRE(again.load().ok());
+    CHECK_FALSE(again.settings().crashReports);
+    CHECK(again.settings().crashSeen == static_cast<std::int64_t>((two + crash).size()));
+}
+
+TEST_CASE("settings: About turns the crash report offers on and off") {
+    SettingsShell s;
+    CHECK(shows(*s.shell.application, "Offer to report crashes"));
+    REQUIRE(s.shell.session.settings().crashReports);
+    pressAnywhere(s.shell, "Offer to report crashes");
+    CHECK_FALSE(s.shell.session.settings().crashReports);
+    CHECK_FALSE(app::loadSettings(s.shell.dir.path + "/settings.json").crashReports);
+    pressAnywhere(s.shell, "Offer to report crashes");
+    CHECK(s.shell.session.settings().crashReports);
+}
+
+TEST_CASE("the crash report offer waits for a screen that stays, then shows once") {
+    const std::string crash =
+        "crash: Playfin 2.4.0 time 1795980287 signal 11 base 0x400000 address 0x0 rip 0x40008f rsp 0x1 rbp 0x2\n"
+        "context: 0x0\nstack: 0x1474925 0x400050\n";
+    HomeShell h;
+    app::CrashOffer offer(app::newCrashReport(h.shell.session, crash, {"13.52", false}));
+    REQUIRE(offer.waiting());
+    for (int i = 0; i < 60; ++i) {
+        CHECK_FALSE(offer.tick(*h.shell.application, h.shell.session));
+    }
+    h.shell.application->replace(app::makeSearch(h.shell.session));  // another screen: from zero
+    h.shell.frames(3);
+    for (int i = 0; i < app::CrashOffer::kSettledFrames; ++i) {
+        CHECK_FALSE(offer.tick(*h.shell.application, h.shell.session));
+    }
+    CHECK_FALSE(h.shell.application->hasModal());
+    CHECK(offer.tick(*h.shell.application, h.shell.session));
+    CHECK(h.shell.application->hasModal());
+    CHECK(showsSomewhere(*h.shell.application, "It seems Playfin has crashed"));
+    CHECK_FALSE(offer.waiting());
+    CHECK_FALSE(offer.tick(*h.shell.application, h.shell.session));  // once
+    app::CrashOffer none(std::nullopt);
+    CHECK_FALSE(none.waiting());
+    CHECK_FALSE(none.tick(*h.shell.application, h.shell.session));
+}
+
+TEST_CASE("settings, Seerr: through the server when its extension knows the user") {
+    test::FakeJellyfin server;
+    server.setExtension(test::FakeJellyfin::Extension::Ready);
+    Shell shell;
+    signIn(shell, server);
+    shell.application->push(app::makeSettings(shell.session));
+    shell.frames(10);
+    CHECK(shows(*shell.application, "Requests (Seerr)"));
+    CHECK(shows(*shell.application, "Through the server"));
+    CHECK(shell.session.requestsWay() == app::AppSession::RequestsWay::Extension);
+    CHECK(shell.session.requests() != nullptr);
+    ui::applyAccent(ui::accentPalette().front());
+}
+
+TEST_CASE("settings, Seerr: an address connects it with no password, kept for the next start; then disconnected") {
+    SettingsShell s;
+    CHECK(shows(*s.shell.application, "Not connected"));
+    CHECK(s.shell.session.requests() == nullptr);
+    pressAnywhere(s.shell, "Requests (Seerr)");
+    Event text;
+    text.type = Event::Type::Text;
+    text.text = s.server.baseUrl().substr(7) + "/";  // typed without http://
+    s.shell.application->handle(text);
+    s.shell.press(Action::Confirm);
+    s.shell.frames(3);
+    CHECK(s.shell.application->toastText() == ui::tr("settings.seerr.connected"));
+    CHECK(shows(*s.shell.application, s.server.baseUrl().substr(7)));
+    CHECK(s.shell.session.requestsWay() == app::AppSession::RequestsWay::Direct);
+    REQUIRE(s.shell.session.requests() != nullptr);
+    CHECK(s.shell.session.requests()->search("alien", "en", {}).failure == seerr::Failure::None);
+    {
+        jellyfin::ServerStore store(s.shell.dir.path + "/servers.json");
+        const auto saved = store.load();
+        REQUIRE(saved.ok());
+        CHECK(saved.value().servers[0].seerrUrl == s.server.baseUrl());
+        CHECK(saved.value().servers[0].users[0].seerrCookie == test::FakeJellyfin::kSeerrCookie);
+    }
+    // the session ended at Seerr: the next request signs in again by itself
+    s.server.expireSeerrSession();
+    const int signIns = s.server.count("/QuickConnect/Authorize");
+    CHECK(s.shell.session.requests()->search("alien", "en", {}).failure == seerr::Failure::None);
+    CHECK(s.server.count("/QuickConnect/Authorize") == signIns + 1);
+    // once only: whoever answers for Seerr cannot have code after code approved
+    s.server.expireSeerrSession();
+    CHECK(s.shell.session.requests()->search("alien", "en", {}).failure == seerr::Failure::SignedOut);
+    CHECK(s.server.count("/QuickConnect/Authorize") == signIns + 1);
+    bool again = false;
+    s.shell.session.connectSeerr(s.server.baseUrl(), [&again](core::Result<core::Unit> result) { again = result.ok(); });
+    REQUIRE(again);
+
+    pressAnywhere(s.shell, "Requests (Seerr)");
+    REQUIRE(s.shell.application->hasModal());
+    pressAnywhere(s.shell, "Disconnect");
+    CHECK(shows(*s.shell.application, "Not connected"));
+    CHECK(s.shell.session.requests() == nullptr);
+    CHECK(s.server.count("/api/v1/auth/logout") == 1);
+    jellyfin::ServerStore store(s.shell.dir.path + "/servers.json");
+    const auto saved = store.load();
+    REQUIRE(saved.ok());
+    CHECK(saved.value().servers[0].seerrUrl.empty());
+    CHECK(saved.value().servers[0].users[0].seerrCookie.empty());
+}
+
+TEST_CASE("settings, Seerr: what went wrong is said, nothing is kept") {
+    SettingsShell s;
+    const auto type = [&s](const std::string& address) {
+        pressAnywhere(s.shell, "Requests (Seerr)");
+        Event text;
+        text.type = Event::Type::Text;
+        text.text = address;
+        s.shell.application->handle(text);
+        s.shell.press(Action::Confirm);
+        s.shell.frames(3);
+        return s.shell.application->toastText();
+    };
+    CHECK(type("ftp://seerr.lan") == ui::tr("settings.tv_guide.invalid"));
+    CHECK(type("http://127.0.0.1:9") == ui::tr("settings.seerr.unreachable"));
+    CHECK(type(s.server.baseUrl() + "/Users") == ui::tr("settings.seerr.unreachable"));
+    s.server.setQuickConnectEnabled(false);
+    CHECK(type(s.server.baseUrl()) == ui::tr("settings.seerr.quick_connect"));
+    CHECK(shows(*s.shell.application, "Not connected"));
+    CHECK(s.shell.session.seerrUrl().empty());
+}
+
+namespace {
+ui::View* findCard(ui::View& view, const std::string& title) {
+    if (!view.visible) {
+        return nullptr;
+    }
+    if (dynamic_cast<app::ItemCard*>(&view) != nullptr) {
+        std::vector<std::string> labels;
+        texts(view, labels);
+        if (!labels.empty() && labels.front() == title) {
+            return &view;
+        }
+    }
+    for (const auto& child : view.children()) {
+        if (ui::View* found = findCard(*child, title)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void pressCard(Shell& shell, const std::string& title) {
+    ui::View* view = findCard(shell.application->root(), title);
+    REQUIRE_MESSAGE(view != nullptr, title);
+    REQUIRE(shell.application->focus().focus(view));
+    shell.press(Action::Confirm);
+    shell.frames(3);
+}
+
+struct RequestsShell {
+    test::FakeJellyfin server;
+    Shell shell;
+    explicit RequestsShell(bool extension = true) {
+        if (extension) {
+            server.setExtension(test::FakeJellyfin::Extension::Ready);
+        }
+        signIn(shell, server);
+        shell.application->push(app::makeSearch(shell.session));
+        shell.frames(5);
+    }
+};
+}  // namespace
+
+TEST_CASE("requests: without Seerr the search shows nothing more and asks nothing more") {
+    RequestsShell s(false);
+    search(s.shell, "apocalypse");
+    CHECK_FALSE(shows(*s.shell.application, "Not on the server yet"));
+    CHECK(shows(*s.shell.application, "No results for “apocalypse”"));
+    CHECK(s.server.count("/JellyfinEnhanced/jellyseerr/search") == 0);
+    CHECK(s.server.count("/api/v1/search") == 0);
+}
+
+TEST_CASE("requests: a film the server does not have is found, asked for, and marked as requested") {
+    RequestsShell s;
+    search(s.shell, "apocalypse");
+    CHECK(shows(*s.shell.application, "Not on the server yet"));
+    CHECK(shows(*s.shell.application, "Apocalypse Now"));
+    CHECK(shows(*s.shell.application, "1979"));
+    CHECK_FALSE(shows(*s.shell.application, "No results for “apocalypse”"));
+    pressCard(s.shell, "Apocalypse Now");
+    REQUIRE(s.shell.application->hasModal());
+    CHECK(shows(*s.shell.application, "Film \xC2\xB7 1979"));
+    pressAnywhere(s.shell, "Request");
+    CHECK(s.server.seerrRequestBody() == R"({"mediaType":"movie","mediaId":28})");
+    CHECK(s.shell.application->toastText() == ui::tr("requests.sent"));
+    CHECK(shows(*s.shell.application, "Requested"));
+    CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
+    pressAnywhere(s.shell, "Close");
+    CHECK_FALSE(s.shell.application->hasModal());
+    CHECK(shows(*s.shell.application, "1979 \xC2\xB7 Requested"));
+    // searched again: Seerr says so itself, and the sheet offers nothing to ask
+    search(s.shell, "apocalypse now");
+    CHECK(shows(*s.shell.application, "1979 \xC2\xB7 Requested"));
+    pressCard(s.shell, "Apocalypse Now");
+    CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
+    CHECK(s.server.seerrRequests() == 1);
+}
+
+TEST_CASE("requests: a series is asked for whole or season by season") {
+    RequestsShell s;
+    search(s.shell, "show");
+    CHECK(shows(*s.shell.application, "Mr. Robot"));
+    CHECK_FALSE(shows(*s.shell.application, "Mr. Robot (Francis Norman)"));  // a person
+    pressCard(s.shell, "Mr. Robot");
+    REQUIRE(s.shell.application->hasModal());
+    CHECK(shows(*s.shell.application, "Series \xC2\xB7 2015"));
+    pressAnywhere(s.shell, "Request");
+    CHECK(shows(*s.shell.application, "All seasons"));
+    CHECK(shows(*s.shell.application, "Season 4"));
+    CHECK_FALSE(shows(*s.shell.application, "Season 0"));  // the specials
+    pressAnywhere(s.shell, "Season 2");
+    CHECK(s.server.seerrRequestBody() == R"({"mediaType":"tv","mediaId":62560,"seasons":[2]})");
+    CHECK(shows(*s.shell.application, "Requested"));
+    pressAnywhere(s.shell, "Request the missing seasons");
+    CHECK_FALSE(shows(*s.shell.application, "Season 2"));
+    CHECK(shows(*s.shell.application, "Season 3"));
+    s.shell.press(Action::Confirm);  // the dialog's first choice: the missing seasons
+    s.shell.frames(3);
+    CHECK(s.server.seerrRequestBody() == R"({"mediaType":"tv","mediaId":62560,"seasons":[1,3,4]})");
+    CHECK(findPressable(s.shell.application->root(), "Request the missing seasons") == nullptr);
+    CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
+}
+
+TEST_CASE("requests: the kinds' filter keeps films or series, and other kinds show no requests") {
+    RequestsShell s;
+    search(s.shell, "apocalypse");
+    CHECK(shows(*s.shell.application, "Dutch Angle: Chas Gerretsen & Apocalypse Now"));
+    CHECK(shows(*s.shell.application, "Surf Now Apocalypse Later"));
+    s.shell.press(Action::R2);  // films
+    s.shell.frames(5);
+    CHECK(shows(*s.shell.application, "Dutch Angle: Chas Gerretsen & Apocalypse Now"));
+    CHECK_FALSE(shows(*s.shell.application, "Surf Now Apocalypse Later"));
+    s.shell.press(Action::R2);  // series
+    s.shell.frames(5);
+    CHECK_FALSE(shows(*s.shell.application, "Dutch Angle: Chas Gerretsen & Apocalypse Now"));
+    CHECK(shows(*s.shell.application, "Surf Now Apocalypse Later"));
+    s.shell.press(Action::R2);  // episodes
+    s.shell.frames(5);
+    CHECK_FALSE(shows(*s.shell.application, "Not on the server yet"));
+}
+
+TEST_CASE("requests: through a Seerr connected directly; a refusal is said in Playfin's own words") {
+    RequestsShell s(false);
+    bool connected = false;
+    s.shell.session.connectSeerr(s.server.baseUrl(), [&connected](core::Result<core::Unit> result) { connected = result.ok(); });
+    REQUIRE(connected);
+    search(s.shell, "apocalypse");
+    CHECK(shows(*s.shell.application, "Not on the server yet"));
+    CHECK(s.server.count("/api/v1/search") == 1);
+    pressCard(s.shell, "Apocalypse Now");
+    REQUIRE(s.shell.application->hasModal());
+    s.server.endSeerrSession();  // a refused request is not taken for an ended session: no sign-in follows
+    pressAnywhere(s.shell, "Request");
+    CHECK(shows(*s.shell.application, ui::tr("requests.failed.not_allowed")));
+    CHECK(findPressable(s.shell.application->root(), "Request") != nullptr);
+    CHECK(s.server.seerrRequests() == 0);
+}
+
+TEST_CASE("requests: a series the library has in part stays in the row, its missing seasons can be asked for") {
+    RequestsShell s;
+    search(s.shell, "partial");
+    CHECK(shows(*s.shell.application, "2008 \xC2\xB7 Partly available"));
+    pressCard(s.shell, "Breaking Bad");
+    REQUIRE(s.shell.application->hasModal());
+    pressAnywhere(s.shell, "Request the missing seasons");
+    CHECK(shows(*s.shell.application, "Season 3"));
+    CHECK_FALSE(shows(*s.shell.application, "Season 1"));
+    s.shell.press(Action::Confirm);
+    s.shell.frames(3);
+    CHECK(s.server.seerrRequestBody() == R"({"mediaType":"tv","mediaId":1396,"seasons":[3,4]})");
+}
+
+TEST_CASE("requests: a series whose page cannot be read says why instead of offering nothing") {
+    RequestsShell s;
+    search(s.shell, "show");
+    s.server.setExtension(test::FakeJellyfin::Extension::Unlinked);  // every route now refuses
+    pressCard(s.shell, "Mr. Robot");
+    REQUIRE(s.shell.application->hasModal());
+    CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
+    CHECK(shows(*s.shell.application, ui::tr("requests.failed.not_allowed")));
+}
+
+TEST_CASE("signing out of Jellyfin ends the Seerr session and forgets its cookie") {
+    SettingsShell s;
+    bool connected = false;
+    s.shell.session.connectSeerr(s.server.baseUrl(), [&connected](core::Result<core::Unit> result) { connected = result.ok(); });
+    REQUIRE(connected);
+    s.shell.session.forgetToken();
+    CHECK(s.server.count("/api/v1/auth/logout") == 1);
+    jellyfin::ServerStore store(s.shell.dir.path + "/servers.json");
+    const auto saved = store.load();
+    REQUIRE(saved.ok());
+    CHECK(saved.value().servers[0].users[0].seerrCookie.empty());
+}
+
+TEST_CASE("requests: a limited account sees what it has left, and nothing to press once the limit is reached") {
+    {
+        RequestsShell s;
+        s.server.setSeerrQuota(1, 2);
+        search(s.shell, "apocalypse");
+        pressCard(s.shell, "Apocalypse Now");
+        REQUIRE(s.shell.application->hasModal());
+        CHECK(shows(*s.shell.application, "Requests you can still make for films: 1"));
+        pressAnywhere(s.shell, "Request");
+        CHECK(s.shell.application->toastText() == ui::tr("requests.sent"));
+        CHECK_FALSE(showsSomewhere(*s.shell.application, "you can still"));  // asked: nothing more to say
+    }
+    {  // the limit reached before the sheet opens: said on it, no button
+        RequestsShell s;
+        s.server.setSeerrQuota(0, 2);
+        search(s.shell, "apocalypse");
+        pressCard(s.shell, "Apocalypse Now");
+        REQUIRE(s.shell.application->hasModal());
+        CHECK(shows(*s.shell.application, ui::tr("requests.failed.quota")));
+        CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
+        CHECK(s.server.seerrRequests() == 0);
+    }
+    {  // a series with four open seasons and two left: one season at a time, "All seasons" is not offered
+        RequestsShell s;
+        s.server.setSeerrQuota(1, 2);
+        search(s.shell, "show");
+        pressCard(s.shell, "Mr. Robot");
+        CHECK(shows(*s.shell.application, "Seasons you can still ask for: 2"));
+        pressAnywhere(s.shell, "Request");
+        CHECK_FALSE(shows(*s.shell.application, "All seasons"));
+        pressAnywhere(s.shell, "Season 1");
+        CHECK(s.server.seerrRequestBody() == R"({"mediaType":"tv","mediaId":62560,"seasons":[1]})");
+        CHECK(shows(*s.shell.application, "Seasons you can still ask for: 1"));
+    }
+}
+
+TEST_CASE("requests: no limit, nothing is said; a refusal for the limit through the extension is named as such") {
+    RequestsShell s;
+    search(s.shell, "apocalypse");
+    pressCard(s.shell, "Apocalypse Now");
+    CHECK_FALSE(showsSomewhere(*s.shell.application, "you can still"));
+    // the limit falls to nothing while the sheet is open (asked from another device): the press is refused
+    s.server.setSeerrQuota(0, 0);
+    pressAnywhere(s.shell, "Request");
+    CHECK(shows(*s.shell.application, ui::tr("requests.failed.quota")));
+    CHECK_FALSE(shows(*s.shell.application, ui::tr("requests.failed.not_allowed")));
+    CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
+    CHECK(s.server.seerrRequests() == 0);
+}
+
+TEST_CASE("requests: the same through a Seerr connected directly") {
+    RequestsShell s(false);
+    bool connected = false;
+    s.shell.session.connectSeerr(s.server.baseUrl(), [&connected](core::Result<core::Unit> result) { connected = result.ok(); });
+    REQUIRE(connected);
+    s.server.setSeerrQuota(0, 5);
+    search(s.shell, "apocalypse");
+    pressCard(s.shell, "Apocalypse Now");
+    CHECK(shows(*s.shell.application, ui::tr("requests.failed.quota")));
+    CHECK(findPressable(s.shell.application->root(), "Request") == nullptr);
 }

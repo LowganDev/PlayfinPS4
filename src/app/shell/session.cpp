@@ -16,6 +16,7 @@
 #include "core/version.hpp"
 #include "net/url.hpp"
 #include "platform/platform.hpp"
+#include "seerr/parse.hpp"
 #include "ui/application.hpp"
 
 namespace playfin::app {
@@ -160,8 +161,303 @@ jellyfin::Session AppSession::sessionFor(const std::string& baseUrl) const {
 }
 
 void AppSession::setClient(std::shared_ptr<const jellyfin::Client> client) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    client_ = std::move(client);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        client_ = std::move(client);
+    }
+    // another server or user: the way to Seerr is theirs to find
+    ++requestsGeneration_;
+    requestsWay_ = RequestsWay::Unknown;
+    requests_.reset();
+    findingRequests_ = false;
+    requestsWaiters_.clear();
+}
+
+namespace {
+
+// Seerr reached directly. Its session ends after some weeks; Seerr then answers a search as it does to someone
+// without the right (403). When `mayRenew`, the first such answer signs in again (no password is involved) and
+// asks once more; the new cookie is handed to `renewed`, on the calling (worker) thread. Once only: each sign-in
+// approves a Quick Connect code with the Jellyfin session, which nobody answering for Seerr may trigger at will.
+class DirectRequests : public seerr::Backend {
+public:
+    DirectRequests(const net::HttpClient& http, std::shared_ptr<const jellyfin::Client> client, std::string url,
+                   std::string cookie, bool mayRenew, std::function<void(const std::string&)> renewed)
+        : http_(http), client_(std::move(client)), url_(std::move(url)), cookie_(std::move(cookie)),
+          mayRenew_(mayRenew), renewed_(std::move(renewed)) {}
+
+    seerr::SearchAnswer search(const std::string& term, const std::string& language, const core::CancelToken& token) override {
+        return asked<seerr::SearchAnswer>(token, true, [&](seerr::Backend& way) { return way.search(term, language, token); },
+                                          [](seerr::SearchAnswer& answer) -> seerr::Failure& { return answer.failure; });
+    }
+    seerr::DetailsAnswer details(seerr::Kind kind, int tmdbId, const std::string& language,
+                                 const core::CancelToken& token) override {
+        return asked<seerr::DetailsAnswer>(token, true, [&](seerr::Backend& way) { return way.details(kind, tmdbId, language, token); },
+                                           [](seerr::DetailsAnswer& answer) -> seerr::Failure& { return answer.failure; });
+    }
+    seerr::Failure request(seerr::Kind kind, int tmdbId, const std::vector<int>& seasons,
+                           const core::CancelToken& token) override {
+        return asked<seerr::Failure>(token, false, [&](seerr::Backend& way) { return way.request(kind, tmdbId, seasons, token); },
+                                     [](seerr::Failure& failure) -> seerr::Failure& { return failure; });
+    }
+
+    seerr::QuotaAnswer quota(const core::CancelToken& token) override {
+        return asked<seerr::QuotaAnswer>(token, true, [&](seerr::Backend& way) { return way.quota(token); },
+                                         [](seerr::QuotaAnswer& answer) -> seerr::Failure& { return answer.failure; });
+    }
+
+private:
+    std::string cookie() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cookie_;
+    }
+
+    // `reading`: a search or a title's page, which every signed-in user may see: refused, the session is gone
+    template <typename Answer, typename Ask, typename FailureOf>
+    Answer asked(const core::CancelToken& token, bool reading, Ask ask, FailureOf failureOf) {
+        const std::string used = cookie();
+        Answer answer = ask(*seerr::makeDirectBackend(http_, url_, used));
+        seerr::Failure& failure = failureOf(answer);
+        if (reading && failure == seerr::Failure::NotAllowed) {
+            failure = seerr::Failure::SignedOut;
+        }
+        if (failure != seerr::Failure::SignedOut || token.cancelled()) {
+            return answer;
+        }
+        std::string fresh;
+        {
+            std::lock_guard<std::mutex> renewing(renewMutex_);  // one sign-in, whoever asked at the same time
+            fresh = cookie();
+            if (fresh == used) {
+                if (!mayRenew_ || renewedOnce_) {
+                    return answer;
+                }
+                renewedOnce_ = true;
+                auto signedIn = seerr::signInDirect(http_, *client_, url_, token);
+                if (!signedIn.ok()) {
+                    return answer;
+                }
+                fresh = signedIn.value();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    cookie_ = fresh;
+                }
+                if (renewed_) {
+                    renewed_(fresh);
+                }
+            }
+        }
+        Answer again = ask(*seerr::makeDirectBackend(http_, url_, fresh));
+        seerr::Failure& second = failureOf(again);
+        if (reading && second == seerr::Failure::NotAllowed) {
+            second = seerr::Failure::SignedOut;
+        }
+        return again;
+    }
+
+    const net::HttpClient& http_;
+    std::shared_ptr<const jellyfin::Client> client_;
+    std::string url_;
+    std::mutex mutex_;
+    std::string cookie_;
+    std::mutex renewMutex_;
+    bool mayRenew_;
+    bool renewedOnce_ = false;  // under renewMutex_
+    std::function<void(const std::string&)> renewed_;
+};
+
+}  // namespace
+
+std::shared_ptr<seerr::Backend> AppSession::directRequests(const std::string& url, const std::string& cookie) {
+    const std::weak_ptr<bool> alive = alive_;
+    const int generation = requestsGeneration_;
+    const std::string serverId = serverId_;
+    const std::string userId = data_.lastUserId;
+    // the renewed cookie is kept, on the main thread, if this session and its user are still there
+    const auto keep = [this, alive, generation, serverId, userId, url](const std::string& cookie) {
+        const auto store = [this, alive, generation, serverId, userId, url, cookie] {
+            if (alive.expired() || generation != requestsGeneration_) {
+                return;
+            }
+            // only while this Seerr is still the server's and the user still connected to it (not after
+            // "Disconnect", nor into the entry of another Seerr connected since)
+            jellyfin::StoredServer* stored = jellyfin::findServer(data_, serverId);
+            if (stored == nullptr || stored->seerrUrl != url) {
+                return;
+            }
+            for (jellyfin::StoredUser& user : stored->users) {
+                if (user.id == userId && !user.seerrCookie.empty()) {
+                    user.seerrCookie = cookie;
+                    save();
+                }
+            }
+        };
+        ui::Application* app = ui::Application::current();
+        if (synchronous || app == nullptr) {
+            store();
+        } else {
+            app->mainQueue().post(store);
+        }
+    };
+    // Signing in again by itself is kept for when it opens nothing more than the user already accepted: Seerr over
+    // https, or a Jellyfin that is itself on plain http. A Seerr on http beside a Jellyfin on https is connected
+    // again by the user, in the settings.
+    const bool mayRenew = url.rfind("https://", 0) == 0 || baseUrl_.rfind("https://", 0) != 0;
+    return std::make_shared<DirectRequests>(http_, client(), url, cookie, mayRenew, keep);
+}
+
+std::string AppSession::seerrUrl() {
+    const jellyfin::StoredServer* stored = server();
+    return stored != nullptr ? stored->seerrUrl : std::string();
+}
+
+void AppSession::finishFindingRequests() {
+    const auto waiters = std::move(requestsWaiters_);
+    requestsWaiters_.clear();
+    for (const auto& waiter : waiters) {
+        waiter();
+    }
+}
+
+void AppSession::findRequests(std::function<void()> done) {
+    if (requestsWay_ != RequestsWay::Unknown) {
+        if (done) {
+            done();
+        }
+        return;
+    }
+    if (done) {
+        requestsWaiters_.push_back(std::move(done));
+    }
+    if (findingRequests_) {
+        return;
+    }
+    const auto current = client();
+    std::string cookie;
+    const std::string url = seerrUrl();
+    if (const jellyfin::StoredServer* stored = server()) {
+        for (const auto& user : stored->users) {
+            if (user.id == data_.lastUserId) {
+                cookie = user.seerrCookie;
+            }
+        }
+    }
+    const int generation = requestsGeneration_;
+    const auto apply = [this, generation, current, url, cookie](seerr::Probe probe) {
+        if (generation != requestsGeneration_) {
+            return;
+        }
+        findingRequests_ = false;
+        if (requestsWay_ == RequestsWay::Direct && probe != seerr::Probe::Ready) {
+            return finishFindingRequests();  // connected in the settings while the server was asked
+        }
+        if (probe == seerr::Probe::Ready) {
+            requestsWay_ = RequestsWay::Extension;
+            requests_ = seerr::makeExtensionBackend(current);
+        } else if (!url.empty() && !cookie.empty()) {
+            requestsWay_ = RequestsWay::Direct;
+            requests_ = directRequests(url, cookie);
+        } else {
+            requestsWay_ = RequestsWay::None;
+            requests_.reset();
+        }
+        PF_LOG_INFO("requests: %s", requestsWay_ == RequestsWay::Extension ? "through the server's extension"
+                                    : requestsWay_ == RequestsWay::Direct  ? "through Seerr"
+                                                                           : "none");
+        finishFindingRequests();
+    };
+    if (!current || current->session().token.empty()) {
+        apply(seerr::Probe::Absent);
+        return;
+    }
+    findingRequests_ = true;
+    ui::Application* app = ui::Application::current();
+    if (synchronous || app == nullptr) {
+        apply(seerr::probeExtension(*current));
+        return;
+    }
+    const std::weak_ptr<bool> alive = alive_;
+    core::runAsync<seerr::Probe>(app->pool(), app->mainQueue(), [current] { return seerr::probeExtension(*current); },
+                                 [alive, apply](seerr::Probe probe) {
+                                     if (!alive.expired()) {
+                                         apply(probe);
+                                     }
+                                 },
+                                 core::CancelToken{});
+}
+
+void AppSession::connectSeerr(const std::string& url, std::function<void(core::Result<core::Unit>)> done) {
+    const auto current = client();
+    if (!current || url.empty()) {
+        done(core::makeError(core::ErrorKind::InvalidAddress, "no Seerr address"));
+        return;
+    }
+    const int generation = requestsGeneration_;
+    const auto apply = [this, generation, url, done](core::Result<std::string> cookie) {
+        if (generation != requestsGeneration_) {
+            return;
+        }
+        if (!cookie.ok()) {
+            PF_LOG_INFO("requests: Seerr not connected: %s", cookie.error().message.c_str());
+            done(cookie.error());
+            return;
+        }
+        if (jellyfin::StoredServer* stored = server()) {
+            if (stored->seerrUrl != url) {  // another Seerr: the other users' sessions were the old one's
+                for (auto& user : stored->users) {
+                    user.seerrCookie.clear();
+                }
+            }
+            stored->seerrUrl = url;
+            jellyfin::upsertUser(*stored, data_.lastUserId).seerrCookie = cookie.value();
+            save();
+        }
+        if (requestsWay_ != RequestsWay::Extension) {
+            requestsWay_ = RequestsWay::Direct;
+            requests_ = directRequests(url, cookie.value());
+        }
+        done(core::Unit{});
+    };
+    const net::HttpClient* http = &http_;
+    ui::Application* app = ui::Application::current();
+    if (synchronous || app == nullptr) {
+        apply(seerr::signInDirect(*http, *current, url));
+        return;
+    }
+    const std::weak_ptr<bool> alive = alive_;
+    core::runAsync<core::Result<std::string>>(app->pool(), app->mainQueue(),
+                                              [http, current, url] { return seerr::signInDirect(*http, *current, url); },
+                                              [alive, apply](core::Result<std::string> cookie) {
+                                                  if (!alive.expired()) {
+                                                      apply(std::move(cookie));
+                                                  }
+                                              },
+                                              core::CancelToken{});
+}
+
+void AppSession::disconnectSeerr() {
+    jellyfin::StoredServer* stored = server();
+    if (stored == nullptr) {
+        return;
+    }
+    const std::string url = stored->seerrUrl;
+    std::string mine;
+    for (auto& user : stored->users) {
+        if (user.id == data_.lastUserId) {
+            mine = user.seerrCookie;
+        }
+        user.seerrCookie.clear();
+    }
+    stored->seerrUrl.clear();
+    save();
+    if (requestsWay_ == RequestsWay::Direct) {
+        requestsWay_ = RequestsWay::None;
+        requests_.reset();
+    }
+    if (!url.empty() && !mine.empty()) {
+        const net::HttpClient* http = &http_;
+        submit([http, url, mine] { seerr::signOutDirect(*http, url, mine); });
+    }
 }
 
 std::shared_ptr<const jellyfin::Client> AppSession::client() const {
@@ -273,6 +569,13 @@ void AppSession::forgetToken() {
         for (auto& user : stored->users) {
             if (user.id == data_.lastUserId) {
                 user.token.clear();
+                if (!user.seerrCookie.empty() && !stored->seerrUrl.empty()) {  // the Seerr session goes with it
+                    const net::HttpClient* http = &http_;
+                    const std::string url = stored->seerrUrl;
+                    const std::string cookie = user.seerrCookie;
+                    submit([http, url, cookie] { seerr::signOutDirect(*http, url, cookie); });
+                }
+                user.seerrCookie.clear();
             }
         }
     }
@@ -293,6 +596,23 @@ core::Result<std::string> AppSession::fetchImage(const std::string& url, const c
             return core::makeError(core::ErrorKind::NotFound, "no picture");
         }
         return bytes;
+    }
+    if (url.rfind(seerr::kPosterHost, 0) == 0) {
+        if (!tmdbPosters) {
+            return core::makeError(core::ErrorKind::NotFound, "no posters from outside");
+        }
+        net::HttpRequest request;
+        request.url = url;
+        request.maxBodyBytes = 4 * 1024 * 1024;
+        request.timeoutMs = 20000;
+        auto response = http_.send(request, {}, token);
+        if (!response.ok()) {
+            return response.error();
+        }
+        if (response.value().status != 200) {
+            return core::makeError(core::ErrorKind::NotFound, "no poster", static_cast<int>(response.value().status));
+        }
+        return std::move(response.value().body);
     }
     const auto current = client();
     if (!current) {

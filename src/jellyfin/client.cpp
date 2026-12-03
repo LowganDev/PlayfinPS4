@@ -225,6 +225,33 @@ core::Result<AuthResult> Client::quickConnectFinish(const std::string& secret, c
     return parsed<AuthResult>(request("POST", "/Users/AuthenticateWithQuickConnect", body, token), parseAuth);
 }
 
+core::Result<net::HttpResponse> Client::plugin(const char* method, const std::string& pathAndQuery,
+                                               const std::string& body, const core::CancelToken& token,
+                                               long timeoutMs) const {
+    net::HttpRequest req;
+    if (timeoutMs > 0) {
+        req.timeoutMs = timeoutMs;
+    }
+    req.maxBodyBytes = kMaxApiReplyBytes;
+    req.method = method;
+    req.url = session_.baseUrl + pathAndQuery;
+    req.connectTimeoutMs = session_.connectTimeoutMs;
+    req.headers = {{"Authorization", authorizationHeader(session_)},
+                   {"Accept", "application/json"},
+                   {"X-Jellyfin-User-Id", session_.userId}};
+    if (!body.empty()) {
+        req.headers.emplace_back("Content-Type", "application/json");
+    }
+    req.body = body;
+    const bool secure = session_.baseUrl.rfind("https://", 0) == 0;
+    return http_.send(req, secure ? session_.pin : std::string(), token);
+}
+
+core::Result<bool> Client::quickConnectAuthorize(const std::string& code, const core::CancelToken& token) const {
+    const std::string path = "/QuickConnect/Authorize" + net::Query().add("code", code).add("userId", session_.userId).str();
+    return parsed<bool>(request("POST", path, {}, token), parseBool);
+}
+
 core::Result<UserInfo> Client::currentUser(const core::CancelToken& token) const {
     return parsed<UserInfo>(request("GET", "/Users/Me", {}, token), parseUser);
 }

@@ -1,0 +1,29 @@
+{
+ "id": 62560,
+ "name": "Mr. Robot",
+ "firstAirDate": "2015-06-24",
+ "posterPath": "/kv1nRqgebSsREnd7vdC2pSGjpLo.jpg",
+ "overview": "Elliot est un jeune programmeur anti-social qui souffre d'un",
+ "seasons": [
+  {
+   "seasonNumber": 0,
+   "episodeCount": 49
+  },
+  {
+   "seasonNumber": 1,
+   "episodeCount": 10
+  },
+  {
+   "seasonNumber": 2,
+   "episodeCount": 12
+  },
+  {
+   "seasonNumber": 3,
+   "episodeCount": 10
+  },
+  {
+   "seasonNumber": 4,
+   "episodeCount": 13
+  }
+ ]
+}

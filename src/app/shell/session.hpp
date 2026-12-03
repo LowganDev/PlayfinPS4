@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "app/settings.hpp"
 #include "app/update.hpp"
@@ -16,6 +17,7 @@
 #include "jellyfin/store.hpp"
 #include "net/ftp.hpp"
 #include "net/http.hpp"
+#include "seerr/backend.hpp"
 
 namespace playfin::app {
 
@@ -81,11 +83,31 @@ public:
     void useStoredUser(const jellyfin::StoredUser& user);
     void forgetToken();
 
+    // ---- requests through Seerr: by the server's Jellyfin Enhanced extension when it is there and knows the user,
+    // else by a Seerr connected in the settings (its address kept with the server, its session with the user).
+    enum class RequestsWay { Unknown, None, Extension, Direct };
+    RequestsWay requestsWay() const { return requestsWay_; }
+    // The way to ask (any thread may use it); null while unknown or when there is none.
+    std::shared_ptr<seerr::Backend> requests() const { return requests_; }
+    // Finds the way for the current user, once (on the worker pool); `done` on the main thread, at once when it
+    // is already known.
+    void findRequests(std::function<void()> done = {});
+    // The Seerr address kept for the current server ("" when none).
+    std::string seerrUrl();
+    // Connects the Seerr at `url` (already tidied by seerr::normalizeSeerrUrl) for the current user, with no
+    // password (seerr::signInDirect); `done` on the main thread with what went wrong, if anything.
+    void connectSeerr(const std::string& url, std::function<void(core::Result<core::Unit>)> done);
+    // Forgets the server's Seerr address and its users' Seerr sessions (this user's is ended at Seerr).
+    void disconnectSeerr();
+
     Settings& settings() { return settings_; }
     const Settings& settings() const { return settings_; }
     bool saveSettings();
 
+    // A picture of the current server (with the session), of a download (its file), or a poster of a title asked
+    // through Seerr: those come from TMDB's picture server, the one outside host asked, without any credentials.
     core::Result<std::string> fetchImage(const std::string& url, const core::CancelToken& token) const;
+    bool tmdbPosters = true;  // tests: no poster is fetched from outside
 
     // The clock of the Live TV guide (UTC seconds) and the console's distance to UTC; fixed in tests.
     std::int64_t now() const;
@@ -121,6 +143,8 @@ private:
     jellyfin::Session sessionFor(const std::string& baseUrl) const;
     void stopMusic();
     void setClient(std::shared_ptr<const jellyfin::Client> client);
+    void finishFindingRequests();
+    std::shared_ptr<seerr::Backend> directRequests(const std::string& url, const std::string& cookie);
 
     net::HttpClient http_;
     std::string storePath_;
@@ -139,6 +163,12 @@ private:
     std::shared_ptr<const jellyfin::Client> client_;
     std::string serverId_;
     std::string baseUrl_;
+    RequestsWay requestsWay_ = RequestsWay::Unknown;
+    std::shared_ptr<seerr::Backend> requests_;
+    int requestsGeneration_ = 0;  // moves with the client: an answer for an earlier user is dropped
+    bool findingRequests_ = false;
+    std::vector<std::function<void()>> requestsWaiters_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 enum class StartTarget { Servers, Home };

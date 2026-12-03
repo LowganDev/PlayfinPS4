@@ -25,6 +25,7 @@ struct HttpResponse {
     long status = 0;
     std::string body;
     std::string contentType;
+    std::vector<std::string> setCookies;  // each "name=value" a Set-Cookie header gave, attributes left out
 };
 
 struct HttpConfig {

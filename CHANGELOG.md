@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.4.0 (2026-12-03)
+
+- Requests: a film or a series your server does not have yet can be asked for from the search, through Seerr.
+  It works by itself when the server has the Jellyfin Enhanced plugin set up with Seerr; otherwise give your
+  Seerr's address in the settings (no password is asked: Playfin signs in with your Jellyfin account). Series are
+  asked for by season, and your request limit is shown when the server sets one.
+- The left stick moves in the menus and seeks in the player, like the arrows.
+- After a crash, Playfin offers to report it at its next start: a QR code opens a ready-made report on GitHub with
+  the crash's details, nothing is sent without you. It can be turned off in the settings.
+- Fixed: Playfin could crash while starting, when it opened two secure connections at the same moment.
+- Fixed: in a dialog, two buttons with long labels could go past its edge.
+- Known limit: a Seerr with a self-signed certificate cannot be added by its address (through the plugin it works).
+
 ## 2.3.3 (2026-11-30)
 
 - Fixed: on some firmware versions (reported on 6.72), Playfin showed in a quarter of the screen. The cause was not
