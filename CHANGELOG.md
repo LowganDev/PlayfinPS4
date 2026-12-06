@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.1 (2026-12-06)
+
+- Fixed: Arabic text showed as empty boxes. Arabic and Hebrew now read right to left, and Thai, Georgian,
+  Armenian and Ethiopic show too.
+
 ## 2.4.0 (2026-12-03)
 
 - Requests: a film or a series your server does not have yet can be asked for from the search, through Seerr.

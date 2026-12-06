@@ -8,7 +8,7 @@ if(PLATFORM_PS4 AND NOT CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{OPENORBIS}/cmake/ps4.cmake" CACHE FILEPATH "")
 endif()
 
-project(Playfin VERSION 2.4.0 LANGUAGES C CXX)
+project(Playfin VERSION 2.4.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -151,6 +151,7 @@ add_library(playfin_ui STATIC
     src/ui/context.cpp
     src/ui/view.cpp
     src/ui/box.cpp
+    src/ui/bidi.cpp
     src/ui/label.cpp
     src/ui/focus.cpp
     src/ui/scroll.cpp
@@ -163,7 +164,7 @@ add_library(playfin_ui STATIC
     src/ui/application.cpp
     src/ui/nvg_backend.cpp
 )
-target_link_libraries(playfin_ui PUBLIC playfin_platform yyjson)
+target_link_libraries(playfin_ui PUBLIC playfin_platform yyjson playfin_fribidi)
 target_link_libraries(playfin_ui PRIVATE qrcodegen)
 playfin_set_warnings(playfin_ui)
 

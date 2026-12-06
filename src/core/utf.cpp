@@ -26,6 +26,10 @@ void appendUtf8(std::string& out, char32_t cp) {
 
 }  // namespace
 
+void appendCodePoint(std::string& out, char32_t codePoint) {
+    appendUtf8(out, (codePoint >= 0xD800 && codePoint <= 0xDFFF) || codePoint > 0x10FFFF ? 0xFFFD : codePoint);
+}
+
 char32_t nextCodePoint(std::string_view text, std::size_t& pos) {
     const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
     const unsigned char first = byte(pos);

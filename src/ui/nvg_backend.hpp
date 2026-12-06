@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <vector>
 #include <string>
 #include <string_view>
 
@@ -37,6 +39,9 @@ private:
     NVGcontext* vg_;
     int noto_[2] = {-2, -2};  // Noto Sans regular and bold as fallbacks (-2: not loaded yet)
     int cjk_ = -2;
+    // Noto Sans of the other scripts (Thai, Hebrew, Arabic, Georgian, Armenian, Ethiopic), regular and bold, as
+    // fallbacks after Noto Sans (not loaded yet while empty)
+    std::vector<std::array<int, 2>> scripts_;
 };
 
 class NvgTextures : public TextureFactory {

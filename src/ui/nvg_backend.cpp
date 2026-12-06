@@ -84,6 +84,20 @@ bool NanoVgText::useFont(const std::string& fontDir, const std::string& language
             noto_[0] = nvgCreateFont(vg_, "noto-regular", (fontDir + "/NotoSans-Regular.ttf").c_str());
             noto_[1] = nvgCreateFont(vg_, "noto-bold", (fontDir + "/NotoSans-Bold.ttf").c_str());
         }
+        if (scripts_.empty()) {  // titles and names in the other scripts a library may hold
+            for (const char* script : {"Thai", "Hebrew", "Arabic", "Georgian", "Armenian", "Ethiopic"}) {
+                const std::string name = std::string("NotoSans") + script;
+                const int regular =
+                    nvgCreateFont(vg_, (name + "-regular").c_str(), (fontDir + "/" + name + "-Regular.ttf").c_str());
+                const int bold =
+                    nvgCreateFont(vg_, (name + "-bold").c_str(), (fontDir + "/" + name + "-Bold.ttf").c_str());
+                if (regular < 0 || bold < 0) {
+                    PF_LOG_WARN("no %s font: that script will not show", script);
+                    continue;
+                }
+                scripts_.push_back({regular, bold});
+            }
+        }
         for (int i = 0; i < 3; ++i) {
             const int face = nvgCreateFont(vg_, (family + suffixes[i]).c_str(), (fontDir + "/" + files[i]).c_str());
             if (face < 0) {
@@ -93,6 +107,9 @@ bool NanoVgText::useFont(const std::string& fontDir, const std::string& language
             const int fallback = noto ? -1 : noto_[i == 0 ? 0 : 1];
             if (fallback >= 0) {
                 nvgAddFallbackFontId(vg_, face, fallback);
+            }
+            for (const auto& script : scripts_) {
+                nvgAddFallbackFontId(vg_, face, script[i == 0 ? 0 : 1]);
             }
             if (cjk_ >= 0) {
                 nvgAddFallbackFontId(vg_, face, cjk_);

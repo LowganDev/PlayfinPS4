@@ -12,6 +12,8 @@ std::string utf16ToUtf8(std::u16string_view utf16);
 
 // Decodes the code point at `pos` and advances `pos` past it (one byte on invalid input, giving U+FFFD).
 char32_t nextCodePoint(std::string_view text, std::size_t& pos);
+// Appends the code point in UTF-8 (U+FFFD for a surrogate or a value past U+10FFFF).
+void appendCodePoint(std::string& out, char32_t codePoint);
 // Start of the code point that ends at `end` (0 when end is 0).
 std::size_t previousCodePointStart(std::string_view text, std::size_t end);
 
