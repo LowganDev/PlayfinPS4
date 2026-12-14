@@ -35,7 +35,6 @@
 #include "render/nvg_sw.hpp"
 #include "render/raster.hpp"
 #include "ui/application.hpp"
-#include "ui/frame_pacer.hpp"
 #include "ui/halo.hpp"
 #include "ui/i18n.hpp"
 #include "ui/images.hpp"
@@ -382,8 +381,6 @@ int run(const Options& options) {
         bool running = exitCode == 0;
         float idleMs = 0;
         FrameStats stats;
-        ui::FramePacer pacer;  // 30 frames a second, evenly (not in test mode nor when benchmarking)
-        const bool paced = !testMode && options.benchFrames == 0;
         int frame = 0;
         std::uint32_t last = platform::ticksMs();
         while (running) {
@@ -434,11 +431,8 @@ int run(const Options& options) {
             }
 
             // test mode too: a frame that should have changed but was not redrawn fails the screenshot comparison
-            const bool redraw = !software || options.benchFrames > 0 ||
-                                (application.needsDraw() && (!paced || pacer.due(now)));
-            if (software && redraw && paced) {
-                pacer.drew(now);
-            }
+            // draw at the display's full 60 Hz cadence whenever anything changed
+            const bool redraw = !software || options.benchFrames > 0 || application.needsDraw();
             // a video under the UI (player): a new picture when mpv has one, the UI drawn on transparency
             ui::VideoSource* videoSource = software ? application.videoSource() : nullptr;
             const bool newPicture = videoSource != nullptr && videoSource->renderVideo();
