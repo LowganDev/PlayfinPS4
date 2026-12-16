@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.0 (2026-12-16)
+
+- A smoother interface: only the parts of the screen that change are drawn again, and the menus run at 60 frames a
+  second instead of 30. On a PS4 a frame of the home takes about half the time, on every theme. (original
+  contribution by @laika02)
+- Quicker navigation: shorter animations, a held direction repeats sooner, and a row of cards moves only when the
+  focus reaches its edge. (original contribution by @laika02)
+- A card stays as it is under the quick look or the menu opened from it, and the button that deletes a download
+  turns red when it is selected.
+
 ## 2.4.1 (2026-12-06)
 
 - Fixed: Arabic text showed as empty boxes. Arabic and Hebrew now read right to left, and Thai, Georgian,

@@ -20,7 +20,8 @@
 </p>
 
 - **Direct play** of H.264, HEVC, VP9 and AV1 up to 1080p; the server transcodes the rest.
-- **A home laid out as in Jellyfin**, a smooth interface made for the controller, its buttons shown on screen.
+- **A home laid out as in Jellyfin**, a smooth interface at 60 frames a second made for the controller, its buttons
+  shown on screen.
 - **Series made easy:** resume, intro and credits skipping, the next episode at the end, subtitles in every script.
 - **Downloads:** films, episodes and whole seasons kept on the console and played without the server.
 - **Live TV:** channels on now, a programme guide, recordings, M3U channels and XMLTV guides.
