@@ -730,7 +730,17 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
             return;
         }
         if (req.matches[1] == "m-resume") {  // 4 MB of a pattern (byte at offset o: o % 251), quickly, ranges answered
-            res.set_content_provider(4 * 1024 * 1024, "video/mp4", [](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
+            // the first request (no range) stops at 512 KB and waits for the client to leave: a pause always finds a
+            // part, however late it comes (a slow machine once got the whole film before pausing); the resumed one
+            // (a range) gets the rest
+            const bool first = !req.has_header("Range");
+            res.set_content_provider(4 * 1024 * 1024, "video/mp4", [first](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
+                if (first && offset >= 512 * 1024) {
+                    while (sink.is_writable()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                    return false;
+                }
                 std::string chunk(std::min<std::size_t>(length, 64 * 1024), '\0');
                 for (std::size_t i = 0; i < chunk.size(); ++i) {
                     chunk[i] = static_cast<char>((offset + i) % 251);
