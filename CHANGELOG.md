@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1 (2026-12-16)
+
+- Fixed: Playfin could close at start with the error CE-34878-0. The PS4's C library gave all of Playfin's
+  threads the same number, so two of them starting together looked like an endless loop.
+
 ## 2.5.0 (2026-12-16)
 
 - A smoother interface: only the parts of the screen that change are drawn again, and the menus run at 60 frames a
