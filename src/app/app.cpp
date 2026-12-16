@@ -53,7 +53,7 @@ namespace playfin::app {
 namespace {
 
 constexpr float kLogicalWidth = 1920.0f;
-constexpr double kSlowFrameMs = 28.0;  // software frames slower than this miss the 30 fps slot: logged with counts
+constexpr double kSlowFrameMs = 28.0;  // software frames slower than this miss even a 30 fps slot: logged with counts
 
 double millisecondsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
