@@ -792,6 +792,50 @@ TEST_CASE("a library can be sorted and filtered, and keeps the choice for the se
     CHECK(shows(*shell.application, "25 items"));
 }
 
+TEST_CASE("a card keeps its focused look under a quick look opened from it, and after it closes") {
+    test::FakeJellyfin server;
+    Shell shell;
+    signIn(shell, server);
+    shell.application->push(std::make_unique<ui::Screen>());
+    shell.application->push(app::makeLibrary(shell.session, moviesLibrary()));
+    shell.frames(10);
+    auto* card = dynamic_cast<app::ItemCard*>(shell.application->focus().focused());
+    REQUIRE(card != nullptr);
+    shell.frames(20);
+    REQUIRE(card->focusProgress() == doctest::Approx(1));
+    shell.press(Action::Options);  // the quick look, over the card
+    shell.frames(20);
+    REQUIRE(shell.application->hasModal());
+    CHECK(card->focusProgress() == doctest::Approx(1));  // it did not step back behind the panel
+    shell.press(Action::Back);
+    shell.frames(20);
+    CHECK_FALSE(shell.application->hasModal());
+    CHECK(shell.application->focus().focused() == card);
+    CHECK(card->focusProgress() == doctest::Approx(1));
+    shell.press(Action::Right);  // the look follows the focus again
+    shell.frames(20);
+    CHECK(card->focusProgress() == doctest::Approx(0));
+}
+
+TEST_CASE("the home's menu leaves the focused card as it was") {
+    test::FakeJellyfin server;
+    Shell shell;
+    signIn(shell, server);
+    shell.application->replace(app::makeHome(shell.session));
+    shell.frames(30);
+    auto* card = dynamic_cast<app::ItemCard*>(shell.application->focus().focused());
+    REQUIRE(card != nullptr);
+    REQUIRE(card->focusProgress() == doctest::Approx(1));
+    shell.press(Action::Options);
+    shell.frames(20);
+    REQUIRE(shell.application->hasModal());
+    CHECK(card->focusProgress() == doctest::Approx(1));
+    shell.press(Action::Back);
+    shell.frames(20);
+    CHECK_FALSE(shell.application->hasModal());
+    CHECK(card->focusProgress() == doctest::Approx(1));
+}
+
 TEST_CASE("a page of the previous order arriving after a change of sort is dropped") {
     test::FakeJellyfin server;
     Shell shell;

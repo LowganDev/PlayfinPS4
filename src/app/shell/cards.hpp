@@ -39,6 +39,9 @@ public:
     const jellyfin::Item& item() const { return item_; }  // the one shown (empty before show())
     std::function<void()> onPress;
     float focusProgress() const { return focus_; }
+    // A dialog opened from the focused card (a quick look, a menu) takes the focus: the card keeps its focused look
+    // under it instead of stepping back, and follows the focus again once it comes back.
+    void keepFocusLook() { keepLook_ = true; }
     void onFocusChanged(bool focused) override;
     void draw(NVGcontext* vg) const override;
 
@@ -46,6 +49,7 @@ private:
     void drawBorder(NVGcontext* vg, const ui::Rect& picture) const;
     void drawShadow(NVGcontext* vg, const ui::Rect& picture) const;
     float focus_ = 0;
+    bool keepLook_ = false;
     jellyfin::Item item_;
     ui::ImageView* image_;
     ui::ProgressBar* progress_;

@@ -21,6 +21,15 @@ namespace {
 
 constexpr int kRowItems = 16;
 
+// The focused card keeps its focused look under a dialog opened from it (a quick look, the home's menu).
+void keepCardLook() {
+    if (ui::Application* app = ui::Application::current()) {
+        if (auto* card = dynamic_cast<ItemCard*>(app->focus().focused())) {
+            card->keepFocusLook();
+        }
+    }
+}
+
 bool playable(const jellyfin::Item& item) {
     return item.type == jellyfin::ItemType::Movie || item.type == jellyfin::ItemType::Episode ||
            item.type == jellyfin::ItemType::Video;
@@ -262,6 +271,7 @@ private:
         if (const jellyfin::StoredServer* server = session_.server()) {
             subtitle = server->name;
         }
+        keepCardLook();
         ui::Application::current()->showModal(ui::makeDialog(
             ui::tr("shell.menu.title"), subtitle,
             {{ui::tr("shell.menu.switch_user"),
@@ -326,6 +336,7 @@ public:
         grid_->bind(platform::Action::Options, ui::tr("shell.peek.hint"), [this] {
             const int index = grid_->focusedIndex();
             if (index >= 0 && index < static_cast<int>(source_->items().size())) {
+                keepCardLook();
                 openPeek(*this, source_->items()[static_cast<std::size_t>(index)]);
             }
             return true;

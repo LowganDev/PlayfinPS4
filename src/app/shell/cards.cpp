@@ -72,6 +72,10 @@ ItemCard::~ItemCard() {
 }
 
 void ItemCard::onFocusChanged(bool focused) {
+    if (!focused && keepLook_) {
+        return;  // a dialog of its own has the focus: the card stays as it was
+    }
+    keepLook_ = false;
     if (ui::context().animator != nullptr) {
         ui::context().animator->animate(&focus_, focused ? 1.0f : 0.0f, ui::theme().focusMs, ui::Easing::Smooth,
                                         this);
@@ -385,6 +389,10 @@ void ItemCard::draw(NVGcontext* vg) const {
 }
 
 void ItemCard::show(const jellyfin::Item& item, const std::string& imageUrl, int utcOffsetMinutes) {
+    if (item.id != item_.id && keepLook_) {  // another item in this card (a list reloaded): no dialog of its own
+        keepLook_ = false;
+        focus_ = 0;
+    }
     item_ = item;
     // a programme without its own picture shows its channel's logo whole
     image_->fit = item.type == jellyfin::ItemType::Program && item.images.primary.empty() ? ui::ImageView::Fit::Contain
