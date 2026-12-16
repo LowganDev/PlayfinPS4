@@ -15,8 +15,9 @@ for pkg in \$(grep -v '^#' scripts/ps4/deps.txt); do
 done
 trap 'chown -R $(id -u):$(id -g) build/ps4' EXIT
 cmake --preset ps4-release -DPLAYFIN_CRASH_TEST=$([ "${PLAYFIN_CRASH_TEST:-0}" = 1 ] && echo ON || echo OFF) \
-    -DPLAYFIN_REVERSED_ATTRIBUTES=$([ "${PLAYFIN_REVERSED_ATTRIBUTES:-0}" = 1 ] && echo ON || echo OFF)
-cmake --build --preset ps4-release -j\$(nproc)
+    -DPLAYFIN_REVERSED_ATTRIBUTES=$([ "${PLAYFIN_REVERSED_ATTRIBUTES:-0}" = 1 ] && echo ON || echo OFF) \
+    -DPLAYFIN_GUARD_RACE=$([ "${PLAYFIN_GUARD_RACE:-0}" = 1 ] && echo ON || echo OFF)
+cmake --build --preset ps4-release -j${PS4_JOBS:-\$(nproc)}
 "
 "$ROOT/scripts/check-ps4-imports.sh" "$ROOT/build/ps4/playfin" "$ROOT/build/ps4/pkg/eboot.bin"
 python3 "$ROOT/scripts/check-ps4-eboot.py" "$ROOT/build/ps4/playfin" "$ROOT/build/ps4/pkg/eboot.bin"

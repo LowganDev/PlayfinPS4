@@ -18,6 +18,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(PLAYFIN_TESTS "Build the unit tests and the UI test harness" ON)
 option(PLAYFIN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(PLAYFIN_FUZZ "Build the libFuzzer targets (clang)" OFF)
+option(PLAYFIN_GUARD_RACE "Diagnostic: at start, two threads on the first initialization of the same static" OFF)
+if(PLAYFIN_GUARD_RACE)
+    add_compile_definitions(PLAYFIN_GUARD_RACE=1)
+endif()
 if(PLATFORM_PS4)
     # our copy of the toolchain's linker script (keeps .data.* and prioritised constructors, see the file)
     string(REPLACE "$ENV{OPENORBIS}/link.x" "${CMAKE_SOURCE_DIR}/scripts/ps4/link.x" CMAKE_EXE_LINKER_FLAGS
@@ -60,6 +64,7 @@ add_library(playfin_base STATIC
     src/core/log.cpp
     src/core/result.cpp
     src/core/strings.cpp
+    src/core/thread_number.cpp
     src/core/task.cpp
     src/core/utf.cpp
 )
@@ -235,6 +240,9 @@ if(PLATFORM_PS4)
     # every socket()/socketpair() call of the executable (curl included) goes through socket_ps4.cpp, every
     # getaddrinfo() call (FFmpeg's included) through resolver_ps4.cpp
     target_link_options(playfin PRIVATE --wrap=socket --wrap=socketpair --wrap=getaddrinfo)
+    # libc++abi's syscall(SYS_gettid) gets each thread's own number (syscall_ps4.cpp: the CE-34878-0 start crash)
+    target_sources(playfin PRIVATE src/platform/ps4/syscall_ps4.cpp)
+    target_link_options(playfin PRIVATE --wrap=syscall)
     include(cmake/ps4_pkg.cmake)
     playfin_add_ps4_pkg(playfin)
 endif()

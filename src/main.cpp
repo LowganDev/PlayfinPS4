@@ -10,6 +10,7 @@
 #include "app/app.hpp"
 #include "core/boot_trace.hpp"
 #include "core/signals.hpp"
+#include "core/thread_number.hpp"
 
 namespace {
 
@@ -42,6 +43,13 @@ int main(int argc, char** argv) {
     playfin::core::bootMark("main");
     playfin::core::ignoreBrokenPipes();
     playfin::core::recordCrashes();
+#ifdef PLAYFIN_GUARD_RACE
+    // diagnostic build: a second thread waits for another's first initialization of a static (CE-34878-0 at start);
+    // boot.txt ends on "guard race" when that aborts the app
+    playfin::core::bootMark("guard race");
+    playfin::core::bootMark("guard race survived", playfin::core::raceOnSlowStatic(std::chrono::milliseconds(300),
+                                                                                   std::chrono::milliseconds(50)));
+#endif
 #ifdef PLAYFIN_CRASH_TEST
     {  // a development build that faults at once, to check the crash record on the console
         volatile int* nowhere = nullptr;
