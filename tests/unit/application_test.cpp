@@ -11,6 +11,7 @@
 #include "ui/box.hpp"
 #include "ui/video_source.hpp"
 #include "ui/reveal.hpp"
+#include "ui/theme.hpp"
 #include "ui/widgets.hpp"
 
 using namespace playfin;
@@ -107,6 +108,25 @@ TEST_CASE("a modal dialog keeps the focus until closed") {
     rig.app->handle(press(Action::Back));
     rig.frames();
     CHECK_FALSE(rig.app->hasModal());
+}
+
+TEST_CASE("a dialog's button that deletes is red only while it has the focus") {
+    Rig rig;
+    rig.app->push(std::make_unique<ButtonsScreen>());
+    rig.frames();
+    rig.app->showModal(ui::makeDialog("Title", "Message", {{"Delete", [] {}}, {"Cancel", [] {}}}, 0));
+    rig.frames();
+    auto* focused = dynamic_cast<ui::Button*>(rig.app->focus().focused());
+    REQUIRE(focused != nullptr);  // Delete, the first one
+    const auto same = [](ui::Color a, ui::Color b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+    CHECK(same(focused->background, ui::theme().error));
+    rig.app->handle(press(Action::Right));
+    rig.frames();
+    auto* cancel = dynamic_cast<ui::Button*>(rig.app->focus().focused());
+    REQUIRE(cancel != nullptr);
+    REQUIRE(cancel != focused);
+    CHECK_FALSE(same(focused->background, ui::theme().error));  // no longer focused: as any button
+    CHECK_FALSE(same(cancel->background, ui::theme().error));
 }
 
 TEST_CASE("the dialogs of a screen close when the screen goes, the ones below stay") {

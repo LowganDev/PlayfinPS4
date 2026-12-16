@@ -261,7 +261,7 @@ private:
         Downloads* downloads = &downloads_;
         ui::Application::current()->showModal(ui::makeDialog(
             cardTitle(entry->item), ui::tr("downloads.remove_question"),
-            {{ui::tr("downloads.remove"), [downloads, id] { downloads->remove(id); }}, {ui::tr("ui.cancel"), {}}}));
+            {{ui::tr("downloads.remove"), [downloads, id] { downloads->remove(id); }}, {ui::tr("ui.cancel"), {}}}, 0));
     }
 
     Downloads& downloads_;
