@@ -32,7 +32,7 @@ libcurl 8.22.0 — curl licence, MIT-like (curl.txt)
 Mbed TLS 3.6.7 (PS4 build) — Apache License 2.0 (mbedtls.txt, Apache-2.0.txt)
   Copyright The Mbed TLS Contributors. https://github.com/Mbed-TLS/mbedtls
 
-FFmpeg 7.1.5 — GNU Lesser General Public License v3 or later (ffmpeg.txt, LGPL-3.0.txt)
+FFmpeg 7.1.6 — GNU Lesser General Public License v3 or later (ffmpeg.txt, LGPL-3.0.txt)
   Copyright the FFmpeg developers. https://ffmpeg.org
   Built with --enable-version3 (for Mbed TLS) and without --enable-gpl: the libraries are LGPL v3.
 

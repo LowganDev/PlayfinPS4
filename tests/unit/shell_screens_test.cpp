@@ -2028,6 +2028,21 @@ TEST_CASE("recordings list the scheduled ones, which can be cancelled") {
     CHECK(tv.requests("DELETE", "/LiveTv/Timers/0b4eabd5708f3dc71f2c03c524916899") == 1);
 }
 
+TEST_CASE("the recordings, which have no search, show no touchpad hint") {
+    TvShell tv;
+    tv.openLiveTv();
+    const auto touchpadHinted = [&tv] {
+        const auto items = ui::hintItems(tv.shell.application->focus().actionChain(), true, true);
+        return std::any_of(items.begin(), items.end(), [](const ui::HintItem& item) {
+            return item.glyphs == std::vector<Action>{Action::Touchpad};
+        });
+    };
+    CHECK(touchpadHinted());
+    pressButton(tv.shell, "Recordings");
+    tv.shell.frames(10);
+    CHECK_FALSE(touchpadHinted());
+}
+
 TEST_CASE("home shows what is on TV now when the server has Live TV") {
     TvShell tv;
     tv.shell.application->replace(app::makeHome(tv.shell.session));

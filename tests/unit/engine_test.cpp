@@ -1,12 +1,21 @@
+#include <dlfcn.h>
 #include <doctest/doctest.h>
+#include <mpv/client.h>
+#include <mpv/stream_cb.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "player/engine.hpp"
@@ -16,7 +25,17 @@ using namespace playfin;
 namespace {
 
 const std::string kClip = std::string(PLAYFIN_TEST_FIXTURES) + "/media/clip.mp4";
+const std::string kSquare = std::string(PLAYFIN_TEST_FIXTURES) + "/media/square.mp4";
+const std::string kNarrow = std::string(PLAYFIN_TEST_FIXTURES) + "/media/narrow.mp4";
 const std::string kSubtitle = std::string(PLAYFIN_TEST_FIXTURES) + "/media/one.vtt";
+
+// The console's mpv has no zimg and converts its pictures with swscale; this one would use zimg.
+bool gWithoutZimg = false;
+mpv_handle* gMpv = nullptr;  // the last engine's
+
+// What the last engine gave mpv to open its USB files, to call it in the order mpv may.
+mpv_stream_cb_open_ro_fn gUsbOpen = nullptr;
+void* gUsbUser = nullptr;
 
 // The main loop of a test: waits for the engine's wake-ups, renders, collects events.
 class Pump {
@@ -73,6 +92,24 @@ private:
 
 }  // namespace
 
+// The engine's call comes here first (the program's own function goes before the library's): the one moment when an
+// option can be given to its mpv.
+extern "C" int mpv_initialize(mpv_handle* mpv) {
+    gMpv = mpv;
+    if (gWithoutZimg) {
+        mpv_set_option_string(mpv, "sws-allow-zimg", "no");
+    }
+    static const auto real = reinterpret_cast<int (*)(mpv_handle*)>(dlsym(RTLD_NEXT, "mpv_initialize"));
+    return real != nullptr ? real(mpv) : MPV_ERROR_UNINITIALIZED;
+}
+
+extern "C" int mpv_stream_cb_add_ro(mpv_handle* mpv, const char* protocol, void* user, mpv_stream_cb_open_ro_fn open) {
+    gUsbOpen = open;
+    gUsbUser = user;
+    static const auto real = reinterpret_cast<decltype(&mpv_stream_cb_add_ro)>(dlsym(RTLD_NEXT, "mpv_stream_cb_add_ro"));
+    return real != nullptr ? real(mpv, protocol, user, open) : MPV_ERROR_UNINITIALIZED;
+}
+
 TEST_CASE("the engine renders frames of a local clip") {
     Pump pump;
     REQUIRE(pump.engine != nullptr);
@@ -81,6 +118,8 @@ TEST_CASE("the engine renders frames of a local clip") {
     CHECK(pump.frame.width == 320);
     CHECK(pump.frame.height == 180);
     REQUIRE(pump.frame.pixels.size() >= 320u * 180u * 4u);
+    // on 64 bytes, as its rows: mpv draws straight into it, nothing is copied
+    CHECK(reinterpret_cast<std::uintptr_t>(pump.frame.pixels.data()) % 64 == 0);
     bool lit = false;
     for (int y = 0; y < 16; ++y) {
         for (int x = 0; x < 16 * 4; ++x) {
@@ -259,4 +298,228 @@ TEST_CASE("subtitles: larger with a bigger scale, and a box behind them when ask
     const int boxed = subtitlePixels(options);
     MESSAGE("boxed " << boxed);
     CHECK(boxed > normal * 2);
+}
+
+TEST_CASE("a picture whose rows are not on 64 bytes (270 px wide) is drawn and packed into the frame") {
+    Pump pump;
+    REQUIRE(pump.engine != nullptr);
+    pump.engine->load(kSquare, 0);
+    REQUIRE(pump.until(8000, [&] { return pump.saw(player::EngineEvent::FirstFrame) && pump.frame.serial > 2; }));
+    REQUIRE(pump.frame.width == 270);
+    REQUIRE(pump.frame.height == 270);
+    CHECK(pump.frame.pixels.size() == 270u * 270u * 4u);
+    // testsrc2 is not one flat colour: rows packed at the wrong offset would make the left column shift
+    std::size_t differing = 0;
+    for (std::size_t i = 4; i < pump.frame.pixels.size(); i += 4) {
+        differing += pump.frame.pixels[i] != pump.frame.pixels[0] ? 1 : 0;
+    }
+    CHECK(differing > 1000);
+    // the first pixel of each row matches the left edge of the picture above it (no diagonal drift)
+    int drift = 0;
+    for (int y = 1; y < 270; ++y) {
+        const auto* row = &pump.frame.pixels[static_cast<std::size_t>(y) * 270 * 4];
+        const auto* above = &pump.frame.pixels[static_cast<std::size_t>(y - 1) * 270 * 4];
+        drift += std::abs(int(row[0]) - int(above[0])) > 40 ? 1 : 0;
+    }
+    CHECK(drift < 20);
+}
+
+TEST_CASE("drawing writes nothing past the end of the picture (152 px wide: rows on 32 bytes, not on 64)") {
+    gWithoutZimg = true;
+    Pump pump;
+    gWithoutZimg = false;
+    REQUIRE(pump.engine != nullptr);
+    constexpr std::size_t kPicture = 152u * 100u * 4u;
+    constexpr std::size_t kAfter = 256;
+    constexpr std::uint8_t kMark = 0x5A;
+    // the frame's memory goes on past the picture, marked
+    pump.frame.pixels.assign(kPicture + kAfter, kMark);
+    const std::uint8_t* memory = pump.frame.pixels.data();
+    pump.engine->load(kNarrow, 0);
+    REQUIRE(pump.until(8000, [&] { return pump.saw(player::EngineEvent::FirstFrame) && pump.frame.serial > 2; }));
+    REQUIRE(pump.frame.width == 152);
+    REQUIRE(pump.frame.height == 100);
+    REQUIRE(pump.frame.pixels.size() == kPicture);
+    REQUIRE(pump.frame.pixels.data() == memory);
+    std::size_t written = 0;
+    for (std::size_t i = 0; i < kAfter; ++i) {
+        written += memory[kPicture + i] != kMark ? 1 : 0;
+    }
+    CHECK(written == 0);
+}
+
+namespace {
+
+// A file of a USB drive whose bytes stop coming on the way: it tells what was done to it.
+struct UsbLife {
+    std::atomic<int> opened{0};
+    std::atomic<int> cancelled{0};
+    std::atomic<int> gone{0};
+};
+class StalledReader : public player::StreamReader {
+public:
+    StalledReader(std::shared_ptr<UsbLife> life, std::string bytes, std::size_t coming)
+        : life_(std::move(life)), bytes_(std::move(bytes)), coming_(coming) {
+        ++life_->opened;
+    }
+    ~StalledReader() override { ++life_->gone; }
+    long long size() override { return static_cast<long long>(bytes_.size()); }
+    long long read(char* buffer, std::size_t size) override {
+        while (at_ >= coming_ && !stop_) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (stop_) {
+            return -1;
+        }
+        const std::size_t count = std::min(size, coming_ - at_);
+        std::copy_n(bytes_.data() + at_, count, buffer);
+        at_ += count;
+        return static_cast<long long>(count);
+    }
+    bool seek(long long offset) override {
+        at_ = static_cast<std::size_t>(offset);
+        return true;
+    }
+    void cancel() override {
+        stop_ = true;
+        ++life_->cancelled;
+    }
+
+private:
+    std::shared_ptr<UsbLife> life_;
+    std::string bytes_;
+    std::size_t coming_;
+    std::size_t at_ = 0;
+    std::atomic<bool> stop_{false};
+};
+
+std::string clipBytes() {
+    std::ifstream in(kClip, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+TEST_CASE("a USB file closed by mpv is given back at once, and may still be cancelled after") {
+    const auto life = std::make_shared<UsbLife>();
+    player::EngineOptions options;
+    options.audioOutput = "null";
+    options.usb = [life](const std::string&) { return std::make_unique<StalledReader>(life, "film", 0); };
+    gUsbOpen = nullptr;
+    auto engine = player::Engine::create(options, [] {});
+    REQUIRE(engine != nullptr);
+    REQUIRE(gUsbOpen != nullptr);
+    char address[] = "pfusb:///mnt/usb0/film.mkv";
+    mpv_stream_cb_info info{};
+    REQUIRE(gUsbOpen(gUsbUser, address, &info) == 0);
+    info.cancel_fn(info.cookie);
+    CHECK(life->cancelled == 1);
+    info.close_fn(info.cookie);
+    CHECK(life->gone == 1);  // its connection to the drive does not wait for the player's end
+    info.cancel_fn(info.cookie);  // mpv takes its cancel callback away only after close_fn
+    CHECK(life->cancelled == 1);
+    engine.reset();
+    CHECK(life->gone == 1);
+}
+
+TEST_CASE("closing the player while a USB file is waited for gives it back") {
+    const std::string clip = clipBytes();
+    REQUIRE(clip.size() > 100000);
+    for (int i = 0; i < 10; ++i) {
+        const auto life = std::make_shared<UsbLife>();
+        player::EngineOptions options;
+        options.audioOutput = "null";
+        // the beginning only while it opens, or enough to play first
+        const std::size_t coming = i % 2 == 0 ? 0 : clip.size() / 2;
+        options.usb = [&](const std::string&) { return std::make_unique<StalledReader>(life, clip, coming); };
+        auto engine = player::Engine::create(options, [] {});
+        REQUIRE(engine != nullptr);
+        engine->load("pfusb:///mnt/usb0/film.mp4", 0);
+        for (int ms = 0; ms < 8000 && life->opened == 0; ++ms) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(life->opened > 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        engine.reset();
+        CHECK(life->gone == life->opened);
+    }
+}
+
+namespace {
+
+bool isColour(const player::VideoFrame& frame, int x, int y, int r, int g, int b) {
+    const std::uint8_t* pixel = &frame.pixels[static_cast<std::size_t>(y * frame.width + x) * 4];
+    CAPTURE(x);
+    CAPTURE(y);
+    CAPTURE(int(pixel[0]));
+    CAPTURE(int(pixel[1]));
+    CAPTURE(int(pixel[2]));
+    const bool same = std::abs(pixel[0] - r) < 24 && std::abs(pixel[1] - g) < 24 && std::abs(pixel[2] - b) < 24;
+    CHECK(same);
+    return same;
+}
+
+// The very first picture is upright already: the turn is known before anything is decoded.
+void checkUpright(Pump& pump, const char* file) {
+    REQUIRE(pump.engine != nullptr);
+    const std::uint64_t before = pump.frame.serial;
+    pump.engine->load(std::string(PLAYFIN_TEST_FIXTURES) + "/media/" + file, 0);
+    REQUIRE(pump.until(8000, [&] { return pump.frame.serial > before; }));
+    REQUIRE(pump.frame.width == 72);
+    REQUIRE(pump.frame.height == 128);
+    isColour(pump.frame, 8, 8, 255, 0, 0);
+    isColour(pump.frame, 63, 8, 0, 255, 0);
+    isColour(pump.frame, 8, 119, 0, 0, 255);
+    isColour(pump.frame, 63, 119, 255, 255, 255);
+    // Not needed here, but on the console: without it, its FFmpeg and mpv turn the picture back and end the app.
+    char* filters = mpv_get_property_string(gMpv, "vf");
+    REQUIRE(filters != nullptr);
+    const std::string chain = filters;
+    mpv_free(filters);
+    CAPTURE(chain);
+    const std::string last = "format=rotate=0";
+    REQUIRE(chain.size() > last.size());
+    CHECK(chain.compare(chain.size() - last.size(), last.size(), last) == 0);
+}
+
+}  // namespace
+
+TEST_CASE("a video its file says to turn by 90 degrees (a phone held upright) shows upright") {
+    Pump pump;
+    checkUpright(pump, "turned90.mp4");
+}
+
+TEST_CASE("a video its file says to turn by 180 degrees shows upright") {
+    Pump pump;
+    checkUpright(pump, "turned180.mp4");
+}
+
+TEST_CASE("a video its file says to turn by 270 degrees shows upright, and the next one is not turned") {
+    Pump pump;
+    checkUpright(pump, "turned270.mp4");
+    pump.engine->load(kClip, 0);  // 320x180
+    CHECK(pump.until(8000, [&] { return pump.frame.width != 72; }));
+    CHECK(pump.frame.width == 320);
+    CHECK(pump.frame.height == 180);
+}
+
+TEST_CASE("of two videos in a file, it is the one played that says whether to turn") {
+    Pump pump;
+    checkUpright(pump, "second_turned.mp4");
+    pump.engine->load(std::string(PLAYFIN_TEST_FIXTURES) + "/media/second_plain.mp4", 0);  // shown as stored: 128x72
+    CHECK(pump.until(8000, [&] { return pump.frame.width != 72; }));
+    CHECK(pump.frame.width == 128);
+    CHECK(pump.frame.height == 72);
+}
+
+TEST_CASE("the player closed before it has looked at anything mpv said ends at once") {
+    for (const int waited : {0, 5, 200}) {
+        Pump pump;
+        REQUIRE(pump.engine != nullptr);
+        pump.engine->load(kClip, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(waited));
+        const auto start = std::chrono::steady_clock::now();
+        pump.engine.reset();
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    }
 }

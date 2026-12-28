@@ -9,11 +9,29 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <strings.h>
 
 #include "core/log.hpp"
 
 namespace playfin::player {
+
+namespace {
+
+// A USB file opened by mpv. Its reader goes when mpv closes it; the rest stays until mpv is gone, which may still call
+// cancel_fn after close_fn.
+struct UsbStream {
+    std::mutex mutex;  // of the pointer: never held while reading
+    std::unique_ptr<StreamReader> reader;
+};
+struct UsbStreams {
+    StreamOpener open;
+    std::mutex mutex;  // mpv opens files from its own threads
+    std::vector<std::unique_ptr<UsbStream>> opened;
+};
+
+}  // namespace
 
 struct Engine::Impl {
     mpv_handle* mpv = nullptr;
@@ -24,7 +42,8 @@ struct Engine::Impl {
     bool shownFirst = false;  // FirstFrame sent for the current file
     std::string error;
     double renderMs = 0;
-    StreamOpener usb;  // kept until mpv_terminate_destroy() has closed every stream it opened
+    PictureBytes aligned;  // the picture drawn on 64-byte rows, when the frame's are not
+    UsbStreams usb;  // kept until mpv_terminate_destroy() has closed every stream it opened
 
     ~Impl() {
         if (render != nullptr) {
@@ -52,6 +71,37 @@ struct Engine::Impl {
         std::string out = value != nullptr ? value : "";
         mpv_free(value);
         return out;
+    }
+    // A file may say that its pictures are to be turned (a phone held upright): a filter does it, before the subtitles
+    // are drawn.
+    // "format=rotate=0" must stay at the end, though a PC plays well without it: FFmpeg 7 writes the file's turn on every
+    // picture, transpose leaves it there, and the console's mpv would read it again and end the app.
+    void turnPictures() {
+        std::int64_t degrees = 0;  // clockwise
+        bool found = false;
+        const std::int64_t count = integer("track-list/count");
+        for (std::int64_t i = 0; i < count; ++i) {
+            const std::string track = "track-list/" + std::to_string(i) + "/";
+            if (text((track + "type").c_str()) != "video" || flag((track + "albumart").c_str())) {
+                continue;
+            }
+            // none is chosen yet: mpv will take the first one marked as the default, else the first
+            const bool isDefault = flag((track + "default").c_str());
+            if (!found || isDefault) {
+                degrees = integer((track + "demux-rotation").c_str());
+                found = true;
+            }
+            if (isDefault) {
+                break;
+            }
+        }
+        const char* filters = degrees == 90    ? "lavfi=[transpose=clock],format=rotate=0"
+                              : degrees == 180 ? "lavfi=[hflip,vflip],format=rotate=0"
+                              : degrees == 270 ? "lavfi=[transpose=cclock],format=rotate=0"
+                                               : "";
+        if (mpv_set_property_string(mpv, "vf", filters) < 0) {
+            PF_LOG_WARN("mpv: the pictures cannot be turned by %d degrees", static_cast<int>(degrees));
+        }
     }
     void command(std::initializer_list<const char*> words) {
         std::vector<const char*> args(words);
@@ -92,30 +142,46 @@ namespace {
 
 // "pfusb://" streams for mpv (stream_cb): a StreamReader behind each one
 int64_t usbRead(void* cookie, char* buffer, uint64_t size) {
-    return static_cast<StreamReader*>(cookie)->read(buffer, static_cast<std::size_t>(size));
+    return static_cast<UsbStream*>(cookie)->reader->read(buffer, static_cast<std::size_t>(size));
 }
 int64_t usbSeek(void* cookie, int64_t offset) {
-    return static_cast<StreamReader*>(cookie)->seek(offset) ? offset : MPV_ERROR_GENERIC;
+    return static_cast<UsbStream*>(cookie)->reader->seek(offset) ? offset : MPV_ERROR_GENERIC;
 }
 int64_t usbSize(void* cookie) {
-    const long long size = static_cast<StreamReader*>(cookie)->size();
+    const long long size = static_cast<UsbStream*>(cookie)->reader->size();
     return size >= 0 ? size : MPV_ERROR_UNSUPPORTED;
 }
-void usbClose(void* cookie) { delete static_cast<StreamReader*>(cookie); }
-void usbCancel(void* cookie) { static_cast<StreamReader*>(cookie)->cancel(); }
+void usbClose(void* cookie) {
+    auto* stream = static_cast<UsbStream*>(cookie);
+    std::unique_ptr<StreamReader> reader;  // ends out of the lock: it closes a connection
+    const std::lock_guard<std::mutex> lock(stream->mutex);
+    reader.swap(stream->reader);
+}
+void usbCancel(void* cookie) {
+    auto* stream = static_cast<UsbStream*>(cookie);
+    const std::lock_guard<std::mutex> lock(stream->mutex);
+    if (stream->reader) {
+        stream->reader->cancel();
+    }
+}
 
 int usbOpen(void* user, char* uri, mpv_stream_cb_info* info) {
-    const auto* opener = static_cast<const StreamOpener*>(user);
+    auto* streams = static_cast<UsbStreams*>(user);
     const std::string url = uri != nullptr ? uri : "";
     const std::string scheme = kUsbScheme;
-    if (url.compare(0, scheme.size(), scheme) != 0 || !*opener) {
+    if (url.compare(0, scheme.size(), scheme) != 0 || !streams->open) {
         return MPV_ERROR_LOADING_FAILED;
     }
-    std::unique_ptr<StreamReader> reader = (*opener)(url.substr(scheme.size()));
-    if (!reader) {
+    auto stream = std::make_unique<UsbStream>();
+    stream->reader = streams->open(url.substr(scheme.size()));
+    if (!stream->reader) {
         return MPV_ERROR_LOADING_FAILED;
     }
-    info->cookie = reader.release();
+    info->cookie = stream.get();
+    {
+        const std::lock_guard<std::mutex> lock(streams->mutex);
+        streams->opened.push_back(std::move(stream));
+    }
     info->read_fn = usbRead;
     info->seek_fn = usbSeek;
     info->size_fn = usbSize;
@@ -164,6 +230,9 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, std::functi
     // which cost 110 ms per 1080p picture on the PS4 (3 ms with these)
     setOption(mpv, "sws-fast", "yes");
     setOption(mpv, "sws-scaler", "fast-bilinear");
+    // mpv leaves the turn a file asks for to its video output, whose software renderer cannot do it: it took the sizes
+    // for the turned ones and ended the app. Never left to it: see turnPictures
+    setOption(mpv, "video-rotate", "no");
     if (options.decoderThreads > 0) {
         setOption(mpv, "vd-lavc-threads", std::to_string(options.decoderThreads));
     }
@@ -213,7 +282,7 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, std::functi
     }
     mpv_request_log_messages(mpv, "warn");
     if (options.usb) {
-        impl->usb = options.usb;
+        impl->usb.open = options.usb;
         if (mpv_stream_cb_add_ro(mpv, "pfusb", &impl->usb, usbOpen) < 0) {
             PF_LOG_WARN("mpv: USB files cannot be opened");
         }
@@ -222,6 +291,10 @@ std::unique_ptr<Engine> Engine::create(const EngineOptions& options, std::functi
     if (rc < 0) {
         PF_LOG_ERROR("mpv: initialisation failed: %s", mpv_error_string(rc));
         return nullptr;
+    }
+    // mpv waits there, its file open and nothing decoded yet, for drainEvents to answer
+    if (!options.audioOnly && mpv_hook_add(mpv, 0, "on_preloaded", 0) < 0) {
+        PF_LOG_WARN("mpv: videos that are to be turned will show as they are stored");
     }
     mpv_render_param params[] = {{MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_SW)},
                                  {MPV_RENDER_PARAM_INVALID, nullptr}};
@@ -325,6 +398,10 @@ std::vector<EngineEvent> Engine::drainEvents() {
             impl_->loaded = true;
             impl_->pending.push_back(EngineEvent::FileLoaded);
             break;
+        case MPV_EVENT_HOOK:
+            impl_->turnPictures();
+            mpv_hook_continue(impl_->mpv, static_cast<mpv_event_hook*>(event->data)->id);
+            break;
         case MPV_EVENT_PLAYBACK_RESTART:
             impl_->pending.push_back(EngineEvent::Seeked);
             break;
@@ -357,8 +434,17 @@ bool Engine::renderIfDue(VideoFrame& frame) {
     if (width <= 0 || height <= 0 || width > 8192 || height > 8192) {
         return false;
     }
-    const std::size_t stride = static_cast<std::size_t>(width) * 4;
-    frame.pixels.resize(stride * static_cast<std::size_t>(height));
+    // mpv wants a stride and a pointer on 64 bytes: swscale writes 16 pixels at a time, and with rows on 32 bytes only
+    // (1080 px: 4320 bytes) the last row went 32 bytes past the frame, into the heap. The frame's address is; a picture
+    // whose rows are not is drawn in another buffer, then its rows are packed into the frame.
+    const std::size_t tight = static_cast<std::size_t>(width) * 4;
+    const std::size_t stride = (tight + 63) / 64 * 64;
+    frame.pixels.resize(tight * static_cast<std::size_t>(height));
+    std::uint8_t* target = frame.pixels.data();
+    if (stride != tight) {
+        impl_->aligned.resize(stride * static_cast<std::size_t>(height));
+        target = impl_->aligned.data();
+    }
     int size[2] = {width, height};
     char format[] = "rgb0";
     std::size_t strideParam = stride;
@@ -366,16 +452,22 @@ bool Engine::renderIfDue(VideoFrame& frame) {
     mpv_render_param params[] = {{MPV_RENDER_PARAM_SW_SIZE, size},
                                  {MPV_RENDER_PARAM_SW_FORMAT, format},
                                  {MPV_RENDER_PARAM_SW_STRIDE, &strideParam},
-                                 {MPV_RENDER_PARAM_SW_POINTER, frame.pixels.data()},
+                                 {MPV_RENDER_PARAM_SW_POINTER, target},
                                  {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
                                  {MPV_RENDER_PARAM_INVALID, nullptr}};
     const auto start = std::chrono::steady_clock::now();
     const int rc = mpv_render_context_render(impl_->render, params);
-    impl_->renderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (rc < 0) {
         PF_LOG_WARN("mpv: render failed: %s", mpv_error_string(rc));
         return false;
     }
+    if (target != frame.pixels.data()) {
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(frame.pixels.data() + static_cast<std::size_t>(y) * tight,
+                        target + static_cast<std::size_t>(y) * stride, tight);
+        }
+    }
+    impl_->renderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     frame.width = width;
     frame.height = height;
     ++frame.serial;

@@ -1,18 +1,42 @@
 #pragma once
 
+#include <stdlib.h>  // posix_memalign
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace playfin::player {
 
+// Bytes on a 64-byte address, where mpv's software renderer wants its picture.
+template <typename T>
+struct Aligned64 {
+    using value_type = T;
+    Aligned64() = default;
+    template <typename U>
+    Aligned64(const Aligned64<U>&) {}
+    T* allocate(std::size_t count) {
+        void* memory = nullptr;
+        // null too: on the console the error comes from errno, which the system's allocator may leave at 0
+        if (posix_memalign(&memory, 64, count * sizeof(T)) != 0 || memory == nullptr) {
+            throw std::bad_alloc();
+        }
+        return static_cast<T*>(memory);
+    }
+    void deallocate(T* memory, std::size_t) { ::free(memory); }
+    bool operator==(const Aligned64&) const { return true; }
+    bool operator!=(const Aligned64&) const { return false; }
+};
+using PictureBytes = std::vector<std::uint8_t, Aligned64<std::uint8_t>>;
+
 // A decoded picture: rgb0 bytes (R, G, B, unused), top-down rows of 4 × width bytes, at the video's display size.
 struct VideoFrame {
-    std::vector<std::uint8_t> pixels;
+    PictureBytes pixels;
     int width = 0;
     int height = 0;
     std::uint64_t serial = 0;  // grows with every new picture

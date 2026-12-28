@@ -1,6 +1,7 @@
 file(GLOB PLAYFIN_UNIT_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/unit/*_test.cpp)
-add_executable(playfin_tests unit/main.cpp ${PLAYFIN_UNIT_TESTS})
-target_link_libraries(playfin_tests PRIVATE playfin_core doctest)
+# the PS4's side_data_ps4.cpp needs FFmpeg only: its test runs here
+add_executable(playfin_tests unit/main.cpp ${PLAYFIN_UNIT_TESTS} ${CMAKE_SOURCE_DIR}/src/platform/ps4/side_data_ps4.cpp)
+target_link_libraries(playfin_tests PRIVATE playfin_core playfin_av doctest)
 target_include_directories(playfin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(playfin_tests PRIVATE PLAYFIN_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     PLAYFIN_PROJECT_VERSION="${PROJECT_VERSION}")

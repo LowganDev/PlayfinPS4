@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.5.2 (2026-12-28)
+
+### Improvements
+
+- FFmpeg is updated to 7.1.6 for its security fixes.
+
+### Fixes
+
+- Playfin could crash with the error CE-34878-0 while playing or closing videos of certain widths, such as 856 or
+  1080 pixels. (reported by @Fazziebucha)
+- A video filmed upright on a phone could crash Playfin. It now plays the right way up.
+- Closing a video played from a USB drive could crash Playfin.
+- The touchpad did nothing. It now refreshes the home and searches the channels in Live TV, as its hint says.
+- A crash report could describe the wrong crash. It now keeps the right one, and asks what you were doing.
+
 ## 2.5.1 (2026-12-16)
 
 - Fixed: Playfin could close at start with the error CE-34878-0. The PS4's C library gave all of Playfin's

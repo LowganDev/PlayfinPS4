@@ -143,10 +143,12 @@ public:
         bind(platform::Action::L2, "", [this] { return stepFilter(-1); });
         bind(platform::Action::R2, ui::tr("shell.search.filter_hint"), [this] { return stepFilter(1); },
              [this] { return mode_ != Mode::Recordings; });
-        bind(platform::Action::Touchpad, ui::tr("livetv.search"), [this] {
-            searchChannel();
-            return true;
-        });
+        bind(platform::Action::Touchpad, ui::tr("livetv.search"),
+             [this] {
+                 searchChannel();
+                 return true;
+             },
+             [this] { return mode_ != Mode::Recordings; });
         status_ = page->add<ui::Label>(ui::tr("shell.loading"), bodyText());
         status_->color = ui::theme().textSecondary;
         area_ = page->add<ui::Box>(ui::Axis::Column);

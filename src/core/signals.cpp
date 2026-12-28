@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <orbis/libkernel.h>
 
+#include <csignal>
 #include <cstdint>
 #include <ctime>
 
@@ -102,7 +103,15 @@ bool inCode(std::uint64_t address) {
            address < reinterpret_cast<std::uint64_t>(&__eh_frame_start);
 }
 
+// set by the first fault: reading the stack below can fault in its turn (another signal than the first comes
+// back here), and that second record would hide the first, the only one that tells what happened
+volatile std::sig_atomic_t gRecording = 0;
+
 void onFault(int signal, void* info, void* context) {
+    if (gRecording != 0) {
+        return;  // back to the read that faulted: its signal is the default one again, which ends the app
+    }
+    gRecording = 1;
     const int fd = sceKernelOpen("/data/Playfin/crash.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0) {
         return;
