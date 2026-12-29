@@ -96,6 +96,7 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     void load(const std::string& url, double startSeconds);
+    void stop();  // closes the file; the pause, the speed and the volume stay for the next one
     void addSubtitle(const std::string& url, bool select);
     void setPaused(bool paused);
     void seekTo(double seconds);
@@ -108,10 +109,12 @@ public:
     double speed() const;
 
     struct State {
+        bool open = false;  // a file is open: the position is its own (0 before that, and once it ended or failed)
         double position = 0;
         double duration = 0;
         bool paused = false;
         bool buffering = false;
+        bool seeking = false;  // mpv does not play yet: it opens the file, or a jump waits for its data
         int subtitleTrack = 0;
         std::string error;  // the last load failure, empty otherwise
     };

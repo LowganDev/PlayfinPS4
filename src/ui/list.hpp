@@ -28,7 +28,7 @@ public:
     void setSource(std::unique_ptr<DataSource> source);
     DataSource* source() const { return source_.get(); }
     // after the data changed (count or content): rebinds, clamps the focus onto a live item
-    void reload();
+    virtual void reload();
     void onNearEnd(int threshold, std::function<void()> callback);
     void onFocusIndex(std::function<void(int)> callback);
 
@@ -67,6 +67,7 @@ protected:
     int focused_ = 0;
     int lastFirst_ = 0;
     int lastLast_ = -1;
+    Size laidOut_{-1, -1};
 
 private:
     void recycle(int index);
@@ -99,6 +100,7 @@ class Grid : public VirtualList {
 public:
     Grid(Size itemSize, float spacing, int columns);
     int columns;
+    void reload() override;
     Size measure(Size available, TextMetrics& metrics) override;
     Point contentOffset() const override { return {0, -static_cast<float>(std::round(static_cast<double>(scroll_)))}; }
     Point targetContentOffset() const override { return {0, -targetScroll_}; }

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.3 (2026-12-29)
+
+### Improvements
+
+- The library and the albums now move by whole rows: no more row cut in half at the top.
+- Videos and downloads come faster from a server that is far away, over the Internet.
+
+### Fixes
+
+- When the network was cut during a video, Playfin took it for the end: the next episode played, or the player closed.
+  The video now goes on by itself from the same place, or an error shows with Try again.
+- After such a cut, the place where you were in the video could be lost, and Try again went back to where it had started.
+- A video now starts again by itself when the console comes back from rest mode.
+- A subtitle in a separate file, chosen from the start, did not show.
+- The picture could stand still without the loading spinner after a jump in the video.
+- Skip intro did nothing when it was pressed while the video was still loading.
+
 ## 2.5.2 (2026-12-28)
 
 ### Improvements

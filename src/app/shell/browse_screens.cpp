@@ -313,15 +313,19 @@ public:
             next.filter = nextFilter(next.filter);
             change(next);
         });
-        // six posters per row; room around them for the grown focused card, taken from the margins
-        grid_ = column->add<ui::Grid>(cardSize(false), ui::theme().cardGap, kGridColumns);
-        grid_->padding = ui::Insets::all(40);
-        grid_->margin = {0, -40, 0, -40};
+        // five posters per row; room around them for the focused card, taken from the margins. Above, its ring needs
+        // 32 px where the card grows, 14 on the PS4: 16 more between two rows keep the text of the row above out
+        ui::Size cell = cardSize(false);
+        cell.height += 16;
+        grid_ = column->add<ui::Grid>(cell, ui::theme().cardGap, kGridColumns);
+        grid_->padding = {32, 40, 40, 40};
+        grid_->margin = {8, -40, 0, -40};
         auto source = std::make_unique<ItemsSource>(session_, std::vector<jellyfin::Item>{}, false,
                                                     [this](const jellyfin::Item& item) { openItem(session_, item); });
         source_ = source.get();
         grid_->setSource(std::move(source));
-        grid_->onNearEnd(14, [this] { loadMore(); });
+        // six rows ahead: the last loaded row, at the top, has a blank under it until the next page comes
+        grid_->onNearEnd(30, [this] { loadMore(); });
         // ← in the first column: the A–Z jump (names in order); △: a quick look at the item
         grid_->bind(
             platform::Action::Left, ui::tr("shell.library.jump_hint"),

@@ -23,10 +23,27 @@ namespace playfin::test {
 
 namespace {
 
+// the live stream of the recorded PlaybackInfo of a channel
+const char* const kLiveId =
+    "e2329f4997b378e64ccf8fa396deb76e_af999c25a00715699361240d4c6c7a53_5d3aff9566faa64d7ae0e237d2d7499c";
+
 // an HLS playlist of one segment, "clip.ts" next to it (the test clip)
 const char* const kHlsPlaylist =
     "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nclip.ts\n"
     "#EXT-X-ENDLIST\n";
+
+// the film's transcode: the second its part at `offset` of long.ts starts at (its playlist: a part every 2 s)
+int filmSecond(std::size_t offset) {
+    static const std::string playlist = readFixture("media/long.m3u8");
+    int second = -2;
+    for (std::size_t at = 0; (at = playlist.find("BYTERANGE:", at)) != std::string::npos; ++at) {
+        if (std::stoul(playlist.substr(playlist.find('@', at) + 1)) > offset) {
+            break;
+        }
+        second += 2;
+    }
+    return second;
+}
 
 using Handler = std::function<void(const httplib::Request&, httplib::Response&)>;
 
@@ -395,6 +412,13 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
                          req.get_header_value("Range")};
             requests_.push_back(last_);
         }
+        const int lostMs = req.path == "/Shows/s-1/Episodes" ? episodesLostMs_.exchange(-1) : -1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::max(0, lostMs)));
+        if (away_ || lostMs >= 0) {  // an answer is announced, the connection ends before it
+            res.set_content_provider(100, "application/json",
+                                     [](std::size_t, std::size_t, httplib::DataSink&) { return false; });
+            return httplib::Server::HandlerResponse::Handled;
+        }
         return serveShowcase(req, res) ? httplib::Server::HandlerResponse::Handled
                                        : httplib::Server::HandlerResponse::Unhandled;
     });
@@ -655,14 +679,20 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             last_.body = req.body;  // the pre-routing hook runs before the body is read
-            playbackInfoBody_ = req.body;
+            playbackInfoBodies_.push_back(req.body);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(playbackInfoDelayMs_));
+        if (playbackInfoStatus_ != 200) {
+            res.status = playbackInfoStatus_;
+            return;
         }
         if (std::string(req.matches[1]).rfind("gone-", 0) == 0) {  // items that no longer exist
             res.status = 404;
             return;
         }
         std::string name =
-            req.matches[1] == "m-transcode" ? "playbackinfo_transcode.json" : "playbackinfo_direct.json";
+            req.matches[1] == "m-transcode" || film_ == Film::Transcode ? "playbackinfo_transcode.json"
+                                                                        : "playbackinfo_direct.json";
         if (req.body.find(R"("AutoOpenLiveStream":true)") != std::string::npos) {
             name = "ts/playbackinfo_live.json";
         } else if (audioIds().count(req.matches[1]) != 0) {
@@ -673,7 +703,15 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
             const std::string recorded = "http://streams/ch1/index.m3u8";
             const std::string source = liveSource_.empty() ? baseUrl() + "/iptv/ch1/index.m3u8" : liveSource_;
             body.replace(body.find(recorded), recorded.size(), source);
+            // each one opens a stream of its own: the recorded id, then others
+            const int opened = liveOpened_++;
+            const std::string id = kLiveId;
+            for (std::size_t at = 0; opened > 0 && (at = body.find(id, at)) != std::string::npos; at += id.size()) {
+                body.insert(at + id.size(), "-" + std::to_string(opened + 1));
+            }
         }
+        cut_ = cutsLeft_ > 0;
+        cutsLeft_ = cutsLeft_ > 0 ? cutsLeft_ - 1 : 0;
         res.set_content(body, "application/json");
     }));
     // an XMLTV guide, as an IPTV provider publishes it (no Jellyfin header expected)
@@ -716,8 +754,26 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
     }));
     // the relayed live channel (TranscodingUrl of the recorded live PlaybackInfo): HLS as Jellyfin gives it, the test
     // clip as its one segment
-    http.Get(R"(/videos/([^/]+)/master.m3u8)", guarded([](const httplib::Request&, httplib::Response& res) {
-        res.set_content(kHlsPlaylist, "application/vnd.apple.mpegurl");
+    http.Get(R"(/videos/([^/]+)/master.m3u8)", guarded([this](const httplib::Request&, httplib::Response& res) {
+        res.set_content(film_ == Film::Transcode ? readFixture("media/long.m3u8") : std::string(kHlsPlaylist),
+                        "application/vnd.apple.mpegurl");
+    }));
+    http.Get(R"(/videos/([^/]+)/long.ts)", guarded([this](const httplib::Request& req, httplib::Response& res) {
+        static const std::string film = readFixture("media/long.ts");
+        const int second = filmSecond(req.ranges.empty() ? 0 : static_cast<std::size_t>(req.ranges[0].first));
+        if (cut_ && second >= cutSeconds_) {
+            res.status = 503;
+            return;
+        }
+        if (second >= heldSeconds_) {
+            for (int left = heldMs_.exchange(0); left > 0 && !released_; left -= 10) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+        res.set_content(film, "video/mp2t");
+    }));
+    http.Get(R"(/Videos/([^/]+)/([^/]+)/Subtitles/(.+))", guarded([](const httplib::Request&, httplib::Response& res) {
+        res.set_content("WEBVTT\n\n00:00.000 --> 00:30.000\nBonjour\n", "text/vtt");
     }));
     http.Get(R"(/videos/([^/]+)/clip.ts)", guarded([](const httplib::Request&, httplib::Response& res) {
         static const std::string clip = readFixture("media/clip.ts");
@@ -771,9 +827,16 @@ FakeJellyfin::FakeJellyfin(TlsMode mode, std::string version, int port)
         res.set_content(clip, "video/mp4");
     }));
     // every item streams the test clip (httplib answers Range requests from the content)
-    http.Get(R"(/Videos/([^/]+)/stream)", guarded([](const httplib::Request&, httplib::Response& res) {
+    http.Get(R"(/Videos/([^/]+)/stream)", guarded([this](const httplib::Request&, httplib::Response& res) {
         static const std::string clip = readFixture("media/clip.mp4");
-        res.set_content(clip, "video/mp4");
+        static const std::string film = readFixture("media/long.mp4");
+        if (film_ != Film::File) {
+            res.set_content(clip, "video/mp4");
+            return;
+        }
+        const std::size_t seconds = cut_ ? static_cast<std::size_t>(cutSeconds_) : 30;
+        const std::size_t pictures = film.find("mdat");  // its index comes before them
+        res.set_content(film.substr(0, pictures + (film.size() - pictures) * seconds / 30), "video/mp4");
     }));
     http.Get(R"(/Users/([^/]+)/Images/Primary)", [](const httplib::Request&, httplib::Response& res) {
         res.set_content(posterJpeg(), "image/jpeg");
@@ -894,7 +957,12 @@ std::string FakeJellyfin::timerBody() const {
 
 std::string FakeJellyfin::playbackInfoBody() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return playbackInfoBody_;
+    return playbackInfoBodies_.empty() ? std::string() : playbackInfoBodies_.back();
+}
+
+std::vector<std::string> FakeJellyfin::playbackInfoBodies() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return playbackInfoBodies_;
 }
 
 std::string FakeJellyfin::seerrRequestBody() const {

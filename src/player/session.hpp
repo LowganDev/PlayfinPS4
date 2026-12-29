@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,38 @@ public:
 
 private:
     bool cancelled_ = false;
+};
+
+// A stream that ends with more than this left to play did not end: it was cut.
+constexpr double kCutShortSeconds = 10;
+
+// The player was told the stream ended at `position` of `duration`: true when it was cut, to play on from there, not
+// the video's end. `lastCutAt`: where the previous cut was (negative: none yet). A second cut within 5 s of it is taken
+// for the end (a file shorter than the length it announces must not loop).
+bool streamCutShort(double position, double duration, double lastCutAt);
+
+// The server did not answer, or it is not there yet: it starts, or a proxy answers for it (HTTP 502, 503, 504).
+bool serverAway(const core::Error& error);
+
+// After a cut or a return from rest mode the network may still be away. The server failed to answer `failures` times in
+// a row, `elapsedMs` after the cut or the return: how long before it is asked again (2, 4, 8 then 16 s); nullopt: no
+// more, it is said. It is never asked from 45 s on (each failure may be a slow time-out).
+std::optional<std::int64_t> askAgainMs(int failures, std::int64_t elapsedMs);
+
+// Tells when the console slept: nothing of the app runs meanwhile, so the clock jumps between two frames. After such a
+// jump every connection is dead, and the network takes a few seconds to come back.
+class WakeDetector {
+public:
+    static constexpr std::int64_t kAsideSeconds = 30;  // (a frame never takes that long)
+    // Each frame with the clock's seconds: true once when at least kAsideSeconds passed since the last call.
+    bool woke(std::int64_t nowSeconds) {
+        const bool jumped = last_ > 0 && nowSeconds - last_ >= kAsideSeconds;
+        last_ = nowSeconds;
+        return jumped;
+    }
+
+private:
+    std::int64_t last_ = 0;
 };
 
 // A button stays on screen 8 s at most; a different button starts its own 8 s.

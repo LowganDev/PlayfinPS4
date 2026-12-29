@@ -83,14 +83,17 @@ public:
             session_.libraryChoices[library_.id] = choice_;
             show(Mode::Albums);
         });
-        grid_ = column->add<ui::Grid>(cardSize(CardShape::Square), ui::theme().cardGap, kGridColumns);
-        grid_->padding = ui::Insets::all(40);
-        grid_->margin = {0, -40, 0, -40};
+        // the same room around the covers, and between two rows, as the posters of a library have
+        ui::Size cell = cardSize(CardShape::Square);
+        cell.height += 16;
+        grid_ = column->add<ui::Grid>(cell, ui::theme().cardGap, kGridColumns);
+        grid_->padding = {32, 40, 40, 40};
+        grid_->margin = {8, -40, 0, -40};
         auto source = std::make_unique<ItemsSource>(session_, std::vector<jellyfin::Item>{}, CardShape::Square,
                                                     [this](const jellyfin::Item& item) { press(item); });
         source_ = source.get();
         grid_->setSource(std::move(source));
-        grid_->onNearEnd(14, [this] { loadMore(); });
+        grid_->onNearEnd(30, [this] { loadMore(); });  // six rows ahead, as a library
         if (genre_.id.empty()) {  // L2 / R2: the previous or next tab
             bind(platform::Action::L2, "", [this] {
                 show(static_cast<Mode>((static_cast<int>(mode_) + 4) % 5));

@@ -16,6 +16,12 @@ void SeekAccumulator::press(double deltaSeconds, std::int64_t nowMs, double posi
     lastPressMs_ = nowMs;
 }
 
+void SeekAccumulator::to(double seconds, std::int64_t nowMs) {
+    target_ = seconds;
+    pending_ = true;
+    lastPressMs_ = nowMs - kSettleMs;
+}
+
 std::optional<double> SeekAccumulator::due(std::int64_t nowMs) {
     if (!pending_ || nowMs - lastPressMs_ < kSettleMs) {
         return std::nullopt;

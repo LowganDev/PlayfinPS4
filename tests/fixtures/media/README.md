@@ -11,6 +11,15 @@ Generated, no third-party content.
 
       ffmpeg -i clip.mp4 -c copy -bsf:v h264_mp4toannexb -f mpegts clip.ts
 
+- `long.mp4`: 30 s, 320x180, 10 fps, an orange square crossing a blue ground, with sound: a film long enough to be cut on
+  the way. `long.ts` and `long.m3u8`: the same as a transcode gives it, 15 segments of 2 s (parts of one file):
+
+      ffmpeg -f lavfi -i "color=navy:s=320x180:r=10[sea];color=orange:s=40x40:r=10[boat];\
+          [sea][boat]overlay=x='mod(t*40,280)':y=30" -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 \
+          -c:v libx264 -pix_fmt yuv420p -g 10 -bf 0 -crf 30 -c:a aac -b:a 16k -ac 1 -movflags +faststart long.mp4
+      ffmpeg -i long.mp4 -c copy -bsf:v h264_mp4toannexb -f hls -hls_time 2 -hls_playlist_type vod \
+          -hls_flags single_file -hls_segment_filename long.ts long.m3u8
+
 - `square.mp4`: 2 s, 270x270, 25 fps H.264 colour pattern, no sound: a picture whose rows (1080 bytes) are not on
   64 bytes, as mpv's software output wants them:
 

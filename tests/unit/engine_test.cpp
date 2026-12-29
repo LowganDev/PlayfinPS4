@@ -96,6 +96,7 @@ private:
 // option can be given to its mpv.
 extern "C" int mpv_initialize(mpv_handle* mpv) {
     gMpv = mpv;
+    mpv_set_option_string(mpv, "ao", "null");  // the tests make no sound, whatever player they open
     if (gWithoutZimg) {
         mpv_set_option_string(mpv, "sws-allow-zimg", "no");
     }
@@ -108,6 +109,18 @@ extern "C" int mpv_stream_cb_add_ro(mpv_handle* mpv, const char* protocol, void*
     gUsbUser = user;
     static const auto real = reinterpret_cast<decltype(&mpv_stream_cb_add_ro)>(dlsym(RTLD_NEXT, "mpv_stream_cb_add_ro"));
     return real != nullptr ? real(mpv, protocol, user, open) : MPV_ERROR_UNINITIALIZED;
+}
+
+// What the last engine's mpv says of itself, for the tests of the player's screen (-1: nothing).
+double mpvNumber(const char* property);
+double mpvNumber(const char* property) {
+    double value = 0;
+    return mpv_get_property(gMpv, property, MPV_FORMAT_DOUBLE, &value) >= 0 ? value : -1;
+}
+bool mpvPaused();
+bool mpvPaused() {
+    int paused = 0;
+    return mpv_get_property(gMpv, "pause", MPV_FORMAT_FLAG, &paused) >= 0 && paused != 0;
 }
 
 TEST_CASE("the engine renders frames of a local clip") {
@@ -148,6 +161,51 @@ TEST_CASE("the engine reports the end of the file") {
     REQUIRE(pump.engine != nullptr);
     pump.engine->load(kClip, 3.5);
     CHECK(pump.until(8000, [&] { return pump.saw(player::EngineEvent::EndOfFile); }));
+}
+
+TEST_CASE("the end of a file is not taken for the end of the one opened after it") {
+    Pump pump;
+    REQUIRE(pump.engine != nullptr);
+    pump.engine->load(kClip, 3.9);
+    REQUIRE(pump.until(8000, [&] { return pump.saw(player::EngineEvent::FirstFrame); }));
+    for (int i = 0; i < 30; ++i) {  // it ends with nobody looking at what mpv says
+        pump.engine->renderIfDue(pump.frame);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    pump.events.clear();
+    pump.engine->load(kClip, 0);
+    REQUIRE(pump.until(8000, [&] { return pump.saw(player::EngineEvent::FirstFrame); }));
+    CHECK_FALSE(pump.saw(player::EngineEvent::EndOfFile));
+    CHECK(pump.events.front() == player::EngineEvent::FileLoaded);
+}
+
+TEST_CASE("the engine says whether a file is open and a jump waits; stopped, it keeps the pause and the speed") {
+    Pump pump;
+    REQUIRE(pump.engine != nullptr);
+    CHECK_FALSE(pump.engine->state().open);
+    pump.engine->load(kClip, 1);
+    REQUIRE(pump.until(8000, [&] { return pump.saw(player::EngineEvent::FirstFrame); }));
+    CHECK(pump.engine->state().open);
+    REQUIRE(pump.until(2000, [&] { return !pump.engine->state().seeking; }));
+    pump.engine->setPaused(true);
+    pump.engine->setSpeed(1.5);
+    pump.engine->seekTo(2);
+    bool sought = false;
+    CHECK(pump.until(4000, [&] {
+        const bool seeking = pump.engine->state().seeking;
+        const bool over = sought && !seeking;
+        sought = sought || seeking || pump.engine->state().position > 1.9;
+        return over;
+    }));
+    pump.events.clear();
+    pump.engine->stop();
+    CHECK(pump.until(2000, [&] { return !pump.engine->state().open; }));
+    CHECK(pump.events.empty());  // neither an end nor an error
+    CHECK(pump.engine->state().position == 0);
+    CHECK(pump.engine->state().paused);
+    CHECK(pump.engine->speed() == doctest::Approx(1.5));
+    pump.engine->load(kClip, 0);
+    CHECK(pump.until(8000, [&] { return pump.engine->state().open; }));
 }
 
 TEST_CASE("a missing file is an engine error, not a crash") {

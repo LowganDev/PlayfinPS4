@@ -40,6 +40,8 @@ struct Engine::Impl {
     std::vector<EngineEvent> pending;
     bool loaded = false;      // a file is loaded and no picture was shown yet
     bool shownFirst = false;  // FirstFrame sent for the current file
+    bool opening = false;     // a file was asked for: until mpv starts on it, its events are of the one before
+    bool seeking = false;     // State::seeking, from mpv's events
     std::string error;
     double renderMs = 0;
     PictureBytes aligned;  // the picture drawn on 64-byte rows, when the frame's are not
@@ -319,10 +321,15 @@ void Engine::load(const std::string& url, double startSeconds) {
     mpv_set_property_string(impl_->mpv, "start", startSeconds > 0 ? std::to_string(startSeconds).c_str() : "none");
     impl_->loaded = false;
     impl_->shownFirst = false;
+    impl_->opening = true;
+    impl_->seeking = true;
+    impl_->pending.clear();
     impl_->error.clear();
     mpv_set_property_string(impl_->mpv, "access-references", followsReferences(url) ? "yes" : "no");
     impl_->command({"loadfile", url.c_str(), "replace"});
 }
+
+void Engine::stop() { impl_->command({"stop"}); }
 
 void Engine::addSubtitle(const std::string& url, bool select) {
     impl_->command({"sub-add", url.c_str(), select ? "select" : "auto"});
@@ -364,10 +371,11 @@ void Engine::setSubtitleTrack(int mpvId) {
 
 Engine::State Engine::state() const {
     State s;
-    s.position = impl_->number("time-pos");
+    s.open = mpv_get_property(impl_->mpv, "time-pos", MPV_FORMAT_DOUBLE, &s.position) >= 0;
     s.duration = impl_->number("duration");
     s.paused = impl_->flag("pause");
     s.buffering = impl_->flag("paused-for-cache");
+    s.seeking = impl_->seeking;
     s.subtitleTrack = static_cast<int>(impl_->integer("sid"));
     s.error = impl_->error;
     return s;
@@ -394,7 +402,16 @@ std::vector<EngineEvent> Engine::drainEvents() {
             PF_LOG_WARN("mpv [%s]: %s", message->prefix != nullptr ? message->prefix : "", line.c_str());
             break;
         }
+        case MPV_EVENT_START_FILE:
+            impl_->opening = false;
+            break;
+        case MPV_EVENT_SEEK:
+            impl_->seeking = true;
+            break;
         case MPV_EVENT_FILE_LOADED:
+            if (impl_->opening) {
+                break;
+            }
             impl_->loaded = true;
             impl_->pending.push_back(EngineEvent::FileLoaded);
             break;
@@ -403,9 +420,17 @@ std::vector<EngineEvent> Engine::drainEvents() {
             mpv_hook_continue(impl_->mpv, static_cast<mpv_event_hook*>(event->data)->id);
             break;
         case MPV_EVENT_PLAYBACK_RESTART:
+            if (impl_->opening) {
+                break;
+            }
+            impl_->seeking = false;
             impl_->pending.push_back(EngineEvent::Seeked);
             break;
         case MPV_EVENT_END_FILE: {
+            if (impl_->opening) {
+                break;
+            }
+            impl_->seeking = false;
             const auto* end = static_cast<mpv_event_end_file*>(event->data);
             if (end->reason == MPV_END_FILE_REASON_EOF) {
                 impl_->pending.push_back(EngineEvent::EndOfFile);

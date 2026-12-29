@@ -10,6 +10,8 @@ namespace playfin::player {
 class SeekAccumulator {
 public:
     void press(double deltaSeconds, std::int64_t nowMs, double position, double duration);
+    // A jump to a given place (a Skip button), due at once.
+    void to(double seconds, std::int64_t nowMs);
     // The target to seek to, once it is time (then forgotten).
     std::optional<double> due(std::int64_t nowMs);
     double target() const { return target_; }

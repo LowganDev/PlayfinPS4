@@ -1,3 +1,5 @@
+#include <curl/curl.h>
+#include <dlfcn.h>
 #include <doctest/doctest.h>
 
 #include <unistd.h>
@@ -6,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -36,6 +39,7 @@
 #include "support/files.hpp"
 #include "support/fixed_metrics.hpp"
 #include "ui/application.hpp"
+#include "ui/context.hpp"
 #include "ui/hints.hpp"
 #include "ui/i18n.hpp"
 #include "ui/image_view.hpp"
@@ -49,6 +53,10 @@
 using namespace playfin;
 using platform::Action;
 using platform::Event;
+
+// engine_test.cpp: what the last player's mpv says
+double mpvNumber(const char* property);
+bool mpvPaused();
 
 namespace {
 
@@ -3501,6 +3509,818 @@ TEST_CASE("player: sped up then stopped, the stop report keeps the position play
     const long long ticks = std::stoll(stopped.substr(at + 16));
     CHECK(ticks >= 10000000);
     CHECK(ticks < 30000000);  // well before the end of the 4 s clip
+}
+
+namespace {
+std::atomic<int> gTimeOutMs{-1};
+}
+
+// The app's requests come here first. A PlaybackInfo that gets no answer (the fake server's network away) ends as one
+// that timed out, after gTimeOutMs of the player's own clock; -1: as it ended.
+extern "C" CURLcode curl_easy_perform(CURL* curl) {
+    static const auto real = reinterpret_cast<CURLcode (*)(CURL*)>(dlsym(RTLD_NEXT, "curl_easy_perform"));
+    const CURLcode code = real != nullptr ? real(curl) : CURLE_FAILED_INIT;
+    const char* url = nullptr;
+    if (code == CURLE_OK || gTimeOutMs < 0 || curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &url) != CURLE_OK ||
+        url == nullptr || std::strstr(url, "/PlaybackInfo") == nullptr) {
+        return code;
+    }
+    ui::context().timeMs += static_cast<float>(gTimeOutMs);
+    return CURLE_OPERATION_TIMEDOUT;
+}
+
+namespace {
+
+// The 30 s film played from the fake server; the first PlaybackInfo is inline (an engine without sound output).
+struct FilmPlaying : Playing {
+    using Film = test::FakeJellyfin::Film;
+    ~FilmPlaying() {
+        gTimeOutMs = -1;
+        shell.pool.finish(std::chrono::seconds(5));  // before the main queue goes
+    }
+
+    static jellyfin::Item film() {
+        jellyfin::Item item;
+        item.id = "m-1";
+        item.name = "Film";
+        item.type = jellyfin::ItemType::Movie;
+        item.runTimeTicks = 300000000;
+        return item;
+    }
+    void open(Film kind, const jellyfin::Item& item, double seconds) {
+        server.showFilm(kind);
+        shell.application->push(app::makePlayer(shell.session, item, static_cast<std::int64_t>(seconds * 1e7)));
+        frames(5);
+        REQUIRE(shell.application->videoSource() != nullptr);
+        REQUIRE(shell.application->videoSource()->videoLayer().width == 320);
+    }
+    void toggle() {  // the tests' player waits, paused, on its first picture
+        press(Action::Confirm);
+    }
+    void press(Action action) {
+        shell.press(action);
+        sendUp(shell, action);
+    }
+    void choose(const std::string& choice) {  // in a dialog
+        pressAnywhere(shell, choice);
+        sendUp(shell, Action::Confirm);
+        frames(2);
+    }
+    // the video has the focus, not a button over it
+    void focusVideo() { REQUIRE(shell.application->focus().focus(shell.application->top())); }
+    int frameMs = 5;  // between two frames: the player's own clock runs faster than mpv's (16: as fast)
+    // the frame loop for `ms`, or until `done`: true when it was
+    template <typename Done>
+    bool playFor(int ms, Done done) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() >= end) {
+                return false;
+            }
+            frames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(frameMs));
+        }
+        return true;
+    }
+    void playFor(int ms) {
+        playFor(ms, [] { return false; });
+    }
+    // `ms` of the player's own clock, at once
+    void pass(int ms) { frames(ms * 60 / 1000); }
+
+    int asked(const std::string& id = "m-1") const { return server.count("/Items/" + id + "/PlaybackInfo"); }
+    double startAsked() const { return seconds(server.playbackInfoBody(), "StartTimeTicks"); }
+    std::vector<std::string> told(const std::string& path) const {
+        std::vector<std::string> bodies;
+        for (const auto& report : server.reports()) {
+            if (report.path == path) {
+                bodies.push_back(report.body);
+            }
+        }
+        return bodies;
+    }
+    std::vector<std::string> starts() const { return told("/Sessions/Playing"); }
+    std::vector<std::string> stops() const { return told("/Sessions/Playing/Stopped"); }
+    // the lowest position the server was told, in seconds
+    double lowestTold() const {
+        double lowest = 1000;
+        for (const auto& report : server.reports()) {
+            lowest = std::min(lowest, seconds(report.body, "PositionTicks"));
+        }
+        return lowest;
+    }
+    static double seconds(const std::string& body, const std::string& key) {
+        const auto at = body.find("\"" + key + "\":");
+        return at == std::string::npos ? -1 : std::stod(body.substr(at + key.size() + 3)) / 10000000.0;
+    }
+    bool spins() const { return spinner(*shell.application->top()) != nullptr; }
+    bool failed() const { return shell.application->hasModal(); }
+
+private:
+    static const ui::View* spinner(const ui::View& view) {
+        if (!view.visible) {
+            return nullptr;
+        }
+        if (dynamic_cast<const ui::Spinner*>(&view) != nullptr) {
+            return &view;
+        }
+        for (const auto& child : view.children()) {
+            if (const ui::View* found = spinner(*child)) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("player: a stream cut on the way plays on from the same place, as it was: it is not the end") {
+    for (const auto kind : {FilmPlaying::Film::Transcode, FilmPlaying::Film::File}) {
+        const bool transcode = kind == FilmPlaying::Film::Transcode;
+        CAPTURE(transcode);
+        FilmPlaying p;
+        p.server.cutFilm(4, 1);
+        p.open(kind, episode(), 3.5);  // (it has a next episode)
+        p.press(Action::Options);
+        p.choose("Speed: Normal");
+        p.choose("2\xC3\x97");
+        if (transcode) {
+            p.press(Action::Options);
+            p.choose("Subtitles");
+            p.choose("fre (ass)");
+            CHECK(mpvNumber("sid") == 1);
+        }
+        p.focusVideo();
+        p.shell.session.synchronous = false;
+        p.toggle();
+        bool nextShown = false;
+        REQUIRE(p.playFor(5000, [&] {
+            nextShown = nextShown || shows(*p.shell.application, "Next episode");
+            return p.asked("e-1") == 2;
+        }));
+        REQUIRE(p.playFor(4000, [&] { return p.starts().size() == 2; }));  // its first picture came
+        CHECK(p.startAsked() > 3);
+        CHECK(p.startAsked() < 5);
+        CHECK(p.starts()[1].find("\"IsPaused\":false") != std::string::npos);
+        if (transcode) {
+            CHECK(p.server.playbackInfoBody().find("\"SubtitleStreamIndex\":2") != std::string::npos);
+            CHECK(p.playFor(2000, [&] { return mpvNumber("sid") == 1; }));
+        }
+        p.playFor(300);
+        CHECK_FALSE(p.failed());
+        CHECK_FALSE(p.spins());
+        CHECK_FALSE(nextShown);
+        CHECK(p.asked("e-2") == 0);
+        CHECK(p.shell.application->depth() == 2);
+        p.press(Action::Back);
+        p.shell.pool.finish(std::chrono::seconds(5));
+        REQUIRE(p.stops().size() == 2);  // one a stream
+        CHECK(FilmPlaying::seconds(p.stops()[0], "PositionTicks") > 3);
+        CHECK(FilmPlaying::seconds(p.stops()[1], "PositionTicks") > p.startAsked() + 0.3);
+        CHECK(p.lowestTold() >= 3);
+    }
+}
+
+TEST_CASE("player: cut again at the same place though the server answers, the film ends there") {
+    FilmPlaying p;
+    p.server.cutFilm(4, 9);
+    p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+    p.shell.session.synchronous = false;
+    p.toggle();
+    CHECK(p.playFor(6000, [&] { return p.shell.application->depth() == 1; }));
+    CHECK(p.asked() == 2);
+    p.shell.pool.finish(std::chrono::seconds(5));
+    CHECK(p.lowestTold() >= 3);
+}
+
+TEST_CASE("player: cut with the network away, the server is asked again after 2, 4, 8 and 16 s, then it is said") {
+    FilmPlaying p;
+    p.shell.session.fixedNow = 1000000;
+    p.server.cutFilm(4, 1);
+    p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+    p.toggle();
+    p.server.setAway(true);
+    REQUIRE(p.playFor(4000, [&] { return p.asked() == 2; }));
+    int asked = 2;
+    p.pass(200);
+    for (const int wait : {2000, 4000, 8000, 16000}) {
+        CAPTURE(wait);
+        for (int passed = 200; passed < wait - 200; passed += 100) {
+            p.pass(100);
+            REQUIRE(p.asked() == asked);
+            REQUIRE(p.spins());
+            REQUIRE_FALSE(p.failed());
+        }
+        p.pass(400);
+        ++asked;
+        REQUIRE(p.asked() == asked);
+    }
+    CHECK(p.failed());
+    CHECK(shows(*p.shell.application, "This video cannot be played."));
+    CHECK_FALSE(p.spins());
+    p.server.setAway(false);
+    pressAnywhere(p.shell, "Try again");  // from the last place
+    p.frames(3);
+    CHECK_FALSE(p.failed());
+    CHECK(p.asked() == asked + 1);
+    CHECK(p.startAsked() > 3);
+    CHECK(p.starts().size() == 2);
+    // time-outs, after a sleep here: the same, but nothing is asked from 45 s after it on, however slow they are
+    for (const int timeOutMs : {5000, 15000}) {
+        CAPTURE(timeOutMs);
+        const int tries = timeOutMs == 5000 ? 4 : 3;  // at 4, 11, 20 and 33 s; at 4, 21 and 40 s
+        asked = p.asked();
+        gTimeOutMs = timeOutMs;
+        p.server.setAway(true);
+        *p.shell.session.fixedNow += 3600;
+        const double began = ui::context().timeMs;
+        while (!p.failed() && ui::context().timeMs < began + 70000) {
+            p.pass(100);
+        }
+        CHECK(p.failed());
+        CHECK(p.asked() == asked + tries);
+        CHECK(ui::context().timeMs < began + 45000 + timeOutMs);
+        p.server.setAway(false);
+        pressAnywhere(p.shell, "Try again");
+        CHECK_FALSE(p.failed());
+    }
+    p.press(Action::Back);
+    CHECK(p.lowestTold() >= 3);
+}
+
+TEST_CASE("player: cut by a server that starts again: asked again while it answers 503, then the film goes on") {
+    FilmPlaying p;
+    p.server.cutFilm(4, 1);
+    p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+    p.toggle();
+    p.server.setAway(true);
+    REQUIRE(p.playFor(4000, [&] { return p.asked() == 2; }));
+    p.server.setAway(false);
+    p.server.setPlaybackInfoStatus(503);
+    p.pass(2200);  // 2 s, then 4 s
+    CHECK(p.asked() == 3);
+    p.pass(4000);
+    CHECK(p.asked() == 4);
+    CHECK_FALSE(p.failed());
+    CHECK(p.spins());
+    p.server.setPlaybackInfoStatus(200);
+    p.pass(8000);
+    CHECK(p.asked() == 5);
+    CHECK(p.starts().size() == 2);
+    CHECK(p.startAsked() > 3);
+    CHECK_FALSE(p.failed());
+    CHECK_FALSE(p.spins());
+    p.press(Action::Back);
+    CHECK(p.lowestTold() >= 3);
+}
+
+TEST_CASE("player: refused by the server after a cut, or no network at the opening: said at once") {
+    SUBCASE("after a cut") {
+        FilmPlaying p;
+        p.server.cutFilm(4, 1);
+        p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+        p.toggle();
+        p.server.setPlaybackInfoStatus(500);
+        REQUIRE(p.playFor(4000, [&] { return p.asked() == 2; }));
+        CHECK(p.failed());
+        p.pass(3000);
+        CHECK(p.asked() == 2);
+        CHECK(p.stops().empty());
+        p.press(Action::Back);  // the dialog's Back button, on the controller
+        p.frames(3);
+        CHECK_FALSE(p.failed());
+        CHECK(p.shell.application->depth() == 1);
+        REQUIRE(p.stops().size() == 1);
+        CHECK(FilmPlaying::seconds(p.stops()[0], "PositionTicks") > 3);
+    }
+    SUBCASE("at the opening, a resumed film") {
+        FilmPlaying p;
+        p.server.setAway(true);
+        p.shell.application->push(app::makePlayer(p.shell.session, FilmPlaying::film(), 120000000));
+        p.frames(3);
+        REQUIRE(p.failed());
+        CHECK_FALSE(p.spins());
+        CHECK(p.asked() == 1);
+        p.server.setAway(false);
+        p.server.setPlaybackInfoStatus(503);
+        pressAnywhere(p.shell, "Try again");  // the user's own start too: said at once
+        CHECK(p.failed());
+        CHECK(p.asked() == 2);
+        p.server.setPlaybackInfoStatus(200);
+        p.server.showFilm(FilmPlaying::Film::Transcode);
+        pressAnywhere(p.shell, "Try again");
+        CHECK(p.startAsked() == doctest::Approx(12));
+        CHECK_FALSE(p.failed());
+        p.press(Action::Back);
+    }
+}
+
+TEST_CASE("player: what the user does while the network is away holds: once back, one stream, from there") {
+    FilmPlaying p;
+    p.server.cutFilm(4, 1);
+    p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+    const auto opened = [&p] { return p.server.count("/videos/m-transcode/master.m3u8"); };  // (mpv reads it twice)
+    const int once = opened();
+    REQUIRE(once > 0);
+    p.shell.session.synchronous = false;
+    p.toggle();
+    p.server.setAway(true);
+    REQUIRE(p.playFor(4000, [&] { return p.asked() == 2; }));
+    p.playFor(50);
+    p.press(Action::Right);  // ten seconds on
+    p.toggle();              // paused
+    p.press(Action::Options);
+    p.choose("Subtitles");
+    p.choose("fre (ass)");
+    p.press(Action::Options);
+    p.choose("Audio");
+    p.choose("\xE2\x9C\x93 eng (truehd)");  // (another sound of a transcode: a new stream)
+    p.playFor(50);
+    CHECK(p.asked() == 2);  // it still waits to ask
+    p.server.setAway(false);
+    p.server.delayPlaybackInfo(150);
+    REQUIRE(p.playFor(4000, [&] { return p.asked() == 3; }));
+    p.press(Action::Options);
+    p.choose("Audio");
+    p.choose("\xE2\x9C\x93 eng (truehd)");  // now while the answer is on its way
+    REQUIRE(p.playFor(4000, [&] { return p.starts().size() == 2; }));
+    p.playFor(100);
+    CHECK(opened() == 2 * once);
+    CHECK(p.startAsked() > 13);
+    CHECK(p.startAsked() < 15);
+    CHECK(p.server.playbackInfoBody().find("\"SubtitleStreamIndex\":2") != std::string::npos);
+    CHECK(FilmPlaying::seconds(p.starts()[1], "PositionTicks") > 13);
+    CHECK(p.starts()[1].find("\"IsPaused\":true") != std::string::npos);
+    CHECK_FALSE(p.failed());
+    CHECK_FALSE(p.spins());
+    p.pass(5000);
+    CHECK(p.asked() == 4);  // nothing is asked any more
+    CHECK(p.lowestTold() > 3);
+    p.press(Action::Back);
+}
+
+TEST_CASE("player: leaving while the stream is awaited is clean, with one stop report") {
+    enum class Awaited { AfterFailure, Answer, Wake };
+    for (const Awaited awaited : {Awaited::AfterFailure, Awaited::Answer, Awaited::Wake}) {
+        CAPTURE(static_cast<int>(awaited));
+        FilmPlaying p;
+        p.shell.session.fixedNow = 1000000;
+        p.server.cutFilm(4, awaited == Awaited::Wake ? 0 : 1);
+        p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+        p.shell.session.synchronous = false;
+        p.toggle();
+        int asked = 2;
+        if (awaited == Awaited::Wake) {
+            p.playFor(30);
+            *p.shell.session.fixedNow += 3600;
+            asked = 1;
+        } else if (awaited == Awaited::Answer) {
+            p.server.delayPlaybackInfo(150);
+        } else {
+            p.server.setAway(true);
+        }
+        REQUIRE(p.playFor(4000, [&] { return p.asked() == asked; }));
+        p.playFor(awaited == Awaited::Answer ? 20 : 50);
+        CHECK(p.spins());
+        p.server.setAway(false);
+        p.press(Action::Back);
+        CHECK(p.shell.application->depth() == 1);
+        CHECK(p.shell.application->videoSource() == nullptr);
+        p.shell.pool.finish(std::chrono::seconds(5));
+        p.pass(5000);
+        p.shell.pool.finish(std::chrono::seconds(5));
+        CHECK(p.asked() == asked);
+        REQUIRE(p.stops().size() == 1);
+        CHECK(FilmPlaying::seconds(p.stops()[0], "PositionTicks") > 3);
+    }
+}
+
+TEST_CASE("player: back from rest mode, a film starts again 4 s later from its place, paused if it was") {
+    FilmPlaying p;
+    p.shell.session.fixedNow = 1000000;
+    p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 3.8);
+    p.toggle();
+    p.playFor(100);
+    p.shell.session.fixedNow = 1000000 + 29;  // a slow moment
+    p.pass(5000);
+    CHECK(p.asked() == 1);
+    CHECK_FALSE(p.spins());
+    p.shell.session.fixedNow = 1000000 + 3600;
+    for (int passed = 0; passed < 3800; passed += 100) {
+        p.pass(100);
+        REQUIRE(p.asked() == 1);
+        REQUIRE(p.spins());
+    }
+    p.pass(400);
+    REQUIRE(p.asked() == 2);
+    CHECK(p.startAsked() > 3);
+    CHECK(p.starts().size() == 2);
+    CHECK_FALSE(p.failed());
+    p.frames(2);
+    CHECK_FALSE(p.spins());
+    REQUIRE(mpvPaused());  // (the tests' player waits on its first picture)
+    const double place = mpvNumber("time-pos");
+    p.shell.session.synchronous = false;
+    p.shell.session.fixedNow = 1000000 + 7200;
+    p.pass(3800);
+    CHECK(p.asked() == 2);
+    CHECK(p.spins());
+    REQUIRE(p.playFor(4000, [&] { return p.starts().size() == 3; }));
+    p.playFor(100);
+    CHECK(p.asked() == 3);
+    CHECK(p.starts()[2].find("\"IsPaused\":true") != std::string::npos);
+    CHECK(mpvPaused());
+    CHECK(mpvNumber("time-pos") == doctest::Approx(place).epsilon(0.03));
+    CHECK_FALSE(p.spins());
+    p.toggle();
+    CHECK(p.playFor(2000, [&] { return mpvNumber("time-pos") > place + 0.15; }));
+    p.shell.pool.finish(std::chrono::seconds(5));
+    p.shell.session.synchronous = true;
+    p.server.setAway(true);  // the network slower than the console to come back
+    p.shell.session.fixedNow = 1000000 + 10800;
+    p.pass(4200);
+    CHECK(p.asked() == 4);
+    p.pass(2200);
+    CHECK(p.asked() == 5);
+    CHECK_FALSE(p.failed());
+    p.pass(30000);
+    CHECK(p.asked() == 8);
+    REQUIRE(p.failed());
+    p.server.setAway(false);
+    p.shell.session.fixedNow = 1000000 + 14400;  // the error is on screen: it stays there
+    p.pass(6000);
+    CHECK(p.asked() == 8);
+    CHECK(p.failed());
+    p.press(Action::Back);
+    p.frames(3);
+    CHECK(p.lowestTold() >= 3);
+}
+
+TEST_CASE("player: back from rest mode while the film was opening, it opens from its place with one new request") {
+    for (const bool answered : {false, true}) {
+        CAPTURE(answered);
+        FilmPlaying p;
+        p.shell.session.fixedNow = 1000000;
+        p.shell.session.synchronous = false;
+        p.server.showFilm(FilmPlaying::Film::Transcode);
+        answered ? p.server.holdFilm(0, 5000) : p.server.delayPlaybackInfo(300);
+        p.shell.application->push(app::makePlayer(p.shell.session, FilmPlaying::film(), 120000000));
+        p.frames(1);  // (the clock before the sleep is known)
+        const auto opened = [&p] { return p.server.count("/videos/m-transcode/master.m3u8"); };
+        if (answered) {  // its pictures are awaited; paused meanwhile
+            REQUIRE(p.playFor(4000, [&] { return p.server.count("/videos/m-transcode/long.ts") > 0; }));
+            p.toggle();
+        } else {
+            REQUIRE(p.playFor(4000, [&] { return p.asked() == 1; }));
+        }
+        const int before = opened();
+        *p.shell.session.fixedNow += 3600;
+        p.pass(3800);
+        p.shell.pool.finish(std::chrono::seconds(5));  // (the first answer is there)
+        p.frames(2);
+        CHECK(p.asked() == 1);
+        CHECK(p.starts().empty());
+        CHECK(opened() == before);
+        CHECK(p.spins());
+        REQUIRE(p.playFor(4000, [&] { return p.starts().size() == 1; }));
+        p.server.releaseFilm();
+        CHECK(p.asked() == 2);
+        CHECK(p.startAsked() == doctest::Approx(12));
+        CHECK(FilmPlaying::seconds(p.starts()[0], "PositionTicks") == doctest::Approx(12).epsilon(0.03));
+        CHECK(mpvPaused() == answered);
+        CHECK_FALSE(p.failed());
+        p.press(Action::Back);
+    }
+}
+
+TEST_CASE("player: back from rest mode, a channel opens a new live stream and closes the old one") {
+    FilmPlaying p;
+    p.server.showMediaViews();
+    p.shell.session.fixedNow = jellyfin::parseUtc("2026-10-16T19:45:00Z");
+    p.shell.application->push(app::makePlayer(p.shell.session, channel("Playfin Info"), 0));
+    p.frames(10);
+    const int before = p.server.count("/iptv/ch1/index.m3u8");
+    REQUIRE(before > 0);  // its own stream, straight from its host
+    bool direct = true;
+    bool paused = false;
+    SUBCASE("its own stream again") {}
+    SUBCASE("through the server this time: with the Jellyfin header at once") {
+        p.server.setLiveSource("udp://239.0.0.1:1234");
+        direct = false;
+    }
+    SUBCASE("paused, it stays so") { paused = true; }
+    if (!paused) {
+        p.toggle();
+        p.playFor(50);
+    }
+    p.shell.session.synchronous = false;
+    *p.shell.session.fixedNow += 3600;
+    p.pass(4400);
+    REQUIRE(p.playFor(4000, [&] { return p.starts().size() == 2; }));
+    CHECK(mpvPaused() == paused);
+    CHECK((p.starts()[1].find("\"IsPaused\":true") != std::string::npos) == paused);
+    p.shell.pool.finish(std::chrono::seconds(5));
+    const std::string id = channel("Playfin Info").id;
+    CHECK(p.asked(id) == 2);
+    CHECK((p.server.count("/iptv/ch1/index.m3u8") > before) == direct);
+    CHECK_FALSE(p.failed());
+    std::vector<std::string> closed;
+    for (const auto& seen : p.server.requests()) {
+        if (seen.path == "/LiveStreams/Close") {
+            closed.push_back(seen.target.substr(seen.target.find('=') + 1));
+        }
+        if (seen.path.rfind("/iptv/", 0) == 0) {
+            CHECK(seen.authorization.empty());
+        }
+        if (seen.path.find("master.m3u8") != std::string::npos) {
+            CHECK_FALSE(seen.authorization.empty());
+        }
+    }
+    CHECK(closed == std::vector<std::string>{kLiveStreamId});
+    p.press(Action::Back);
+    p.frames(3);
+    p.shell.pool.finish(std::chrono::seconds(5));
+    CHECK(requestsTo(p.server, "POST", "/LiveStreams/Close") == 2);
+    CHECK(p.server.last().target.find(std::string(kLiveStreamId) + "-2") != std::string::npos);
+}
+
+TEST_CASE("player: back from rest mode, a file on a USB drive is opened again, a download on the console is not") {
+    UsbDrive drive;
+    FilmPlaying p;
+    p.shell.session.fixedNow = 1000000;
+    p.shell.session.usbFtp = drive.client();
+    jellyfin::Item item;
+    item.name = "Clip";
+    item.type = jellyfin::ItemType::Movie;
+    SUBCASE("on a USB drive") {
+        item.localUrl = "pfusb:///mnt/usb0/Films/Clip.mp4";
+        p.shell.application->push(app::makePlayer(p.shell.session, item, 10000000));
+        p.frames(5);
+        p.playFor(100);  // the subtitle file beside it is found
+        p.press(Action::Options);
+        p.choose("Subtitles");
+        p.choose("Clip.fr.srt");
+        p.toggle();
+        p.playFor(100);
+        *p.shell.session.fixedNow += 3600;
+        p.pass(3800);
+        CHECK(p.spins());
+        p.pass(400);
+        CHECK_FALSE(p.failed());
+        p.playFor(100);
+        CHECK_FALSE(p.spins());
+        p.press(Action::Up);  // the bar
+        CHECK(showsSomewhere(*p.shell.application, "0:01 / 0:04"));  // its place, not the beginning
+        p.press(Action::Options);
+        p.choose("Subtitles");
+        std::vector<std::string> chosen;  // the choice in use has the focus
+        REQUIRE(p.shell.application->focus().focused() != nullptr);
+        texts(*p.shell.application->focus().focused(), chosen);
+        CHECK(chosen == std::vector<std::string>{"Clip.fr.srt"});
+        p.press(Action::Back);
+        p.shell.session.synchronous = false;  // paused now: it stays so, at its place
+        REQUIRE(mpvPaused());
+        const double place = mpvNumber("time-pos");
+        *p.shell.session.fixedNow += 3600;
+        p.pass(4400);
+        CHECK(p.playFor(2000, [&] { return !p.spins(); }));
+        p.playFor(100);
+        CHECK(mpvPaused());
+        CHECK(mpvNumber("time-pos") == doctest::Approx(place).epsilon(0.03));
+        CHECK_FALSE(p.failed());
+        std::filesystem::remove(drive.root.path + "/mnt/usb0/Films/Clip.mp4");
+        *p.shell.session.fixedNow += 3600;
+        p.pass(4400);
+        CHECK(p.playFor(2000, [&] { return p.failed(); }));  // it is opened again, paused or not
+    }
+    SUBCASE("on the console") {
+        item.localUrl = test::fixturePath("media/clip.mp4");
+        p.shell.application->push(app::makePlayer(p.shell.session, item, 10000000));
+        p.frames(5);
+        p.toggle();
+        p.playFor(100);
+        std::uint64_t spun = 0;
+        *p.shell.session.fixedNow += 3600;
+        for (int i = 0; i < 50; ++i) {
+            p.pass(100);
+            spun += p.spins() ? 1 : 0;
+        }
+        CHECK(spun == 0);
+    }
+    p.press(Action::Back);
+    p.frames(3);
+}
+
+TEST_CASE("player: a jump that waits for its data shows the spinner, until the picture comes") {
+    FilmPlaying p;
+    p.frameMs = 16;
+    p.server.holdFilm(10, 1300);
+    p.open(FilmPlaying::Film::Transcode, FilmPlaying::film(), 2);
+    p.toggle();
+    p.playFor(50);
+    CHECK_FALSE(p.spins());
+    p.press(Action::Right);  // ten seconds on: past what came
+    REQUIRE(p.playFor(1500, [&] { return p.spins(); }));
+    p.toggle();  // paused: the user's own stop, nothing turns
+    p.playFor(100);
+    CHECK_FALSE(p.spins());
+    p.toggle();
+    CHECK(p.playFor(3000, [&] { return !p.spins(); }));
+    p.playFor(300);
+    CHECK_FALSE(p.spins());
+    CHECK_FALSE(p.failed());
+    CHECK(p.asked() == 1);
+    p.press(Action::Back);
+    REQUIRE(p.stops().size() == 1);
+    CHECK(FilmPlaying::seconds(p.stops()[0], "PositionTicks") > 12);
+}
+
+TEST_CASE("player: no spinner in normal playback, at a pause nor at the end; the end tells where it was") {
+    FilmPlaying p;
+    p.frameMs = 16;
+    p.open(FilmPlaying::Film::None, FilmPlaying::film(), 3.4);  // the 4 s clip
+    p.frames(5);
+    int spun = 0;
+    const auto look = [&] {
+        const bool open = p.shell.application->videoSource() != nullptr;
+        spun += open && p.spins() ? 1 : 0;
+        return !open;
+    };
+    p.playFor(50, look);
+    p.toggle();
+    p.playFor(150, look);
+    p.toggle();
+    p.playFor(150, look);
+    p.toggle();
+    CHECK(p.playFor(3000, look));
+    CHECK(spun == 0);
+    REQUIRE(p.stops().size() == 1);
+    CHECK(FilmPlaying::seconds(p.stops()[0], "PositionTicks") > 3.5);
+}
+
+TEST_CASE("player: Skip intro pressed while the stream opens is made once it plays; the button does not come back") {
+    for (const bool reopened : {false, true}) {  // after a return from rest mode, once the server has answered
+        CAPTURE(reopened);
+        FilmPlaying p;
+        p.shell.session.fixedNow = 1000000;
+        if (reopened) {
+            p.open(FilmPlaying::Film::Transcode, episode(), 0);
+            p.playFor(50);
+        }
+        p.shell.session.synchronous = false;
+        p.server.holdFilm(0, 5000);
+        const int parts = p.server.count("/videos/m-transcode/long.ts");
+        if (reopened) {
+            *p.shell.session.fixedNow += 3600;
+            p.pass(4200);
+        } else {
+            p.server.showFilm(FilmPlaying::Film::Transcode);
+            p.shell.application->push(app::makePlayer(p.shell.session, episode(), 0));
+        }
+        const auto skip = [&p] { return findPressable(p.shell.application->root(), "Skip intro"); };  // 0 to 2 s
+        REQUIRE(p.playFor(4000, [&] {
+            return p.server.count("/videos/m-transcode/long.ts") > parts && skip() != nullptr;
+        }));
+        REQUIRE(p.spins());
+        p.choose("Skip intro");
+        int back = 0;
+        p.playFor(100, [&] {
+            back += skip() != nullptr ? 1 : 0;
+            return false;
+        });
+        p.server.releaseFilm();
+        REQUIRE(p.playFor(4000, [&] {
+            back += skip() != nullptr ? 1 : 0;
+            return !p.spins();
+        }));
+        CHECK(p.playFor(500, [&] { return mpvNumber("time-pos") >= 1.99; }));  // (from 0 it would take 2 s)
+        CHECK(back == 0);
+        p.press(Action::Back);
+    }
+}
+
+TEST_CASE("player: the next episode, asked for while the network was away, is asked for again with the stream") {
+    SUBCASE("Try again on the dialog") {
+        FilmPlaying p;
+        p.shell.session.fixedNow = 1000000;
+        p.server.setAway(true);
+        p.shell.application->push(app::makePlayer(p.shell.session, episode(), 0));
+        p.frames(3);
+        REQUIRE(p.failed());
+        CHECK(p.server.count("/Shows/s-1/Episodes") == 1);
+        p.server.setAway(false);
+        pressAnywhere(p.shell, "Try again");
+        p.frames(5);
+        CHECK(p.server.count("/Shows/s-1/Episodes") == 2);
+        CHECK(shows(*p.shell.application, "Next episode"));  // (the 4 s clip is all last 10 s)
+        *p.shell.session.fixedNow += 3600;
+        p.pass(4400);
+        CHECK(p.asked("e-1") == 3);
+        CHECK(p.server.count("/Shows/s-1/Episodes") == 2);  // known now
+    }
+    SUBCASE("the stream opened again before that request has failed") {
+        FilmPlaying p;
+        p.shell.session.fixedNow = 1000000;
+        p.shell.session.synchronous = false;
+        p.server.loseEpisodes(300);
+        p.shell.application->push(app::makePlayer(p.shell.session, episode(), 0));
+        REQUIRE(p.playFor(4000, [&] { return p.server.count("/Shows/s-1/Episodes") == 1; }));
+        *p.shell.session.fixedNow += 3600;
+        p.pass(4400);
+        CHECK(p.playFor(4000, [&] { return shows(*p.shell.application, "Next episode"); }));
+        CHECK(p.asked("e-1") == 2);
+        CHECK(p.server.count("/Shows/s-1/Episodes") == 2);
+    }
+}
+
+namespace {
+
+// The film without its sound, twice as slow, of which only the first pictures are there: it says 60 s and holds some 8.
+std::string filmShorterThanItSays() {
+    std::string bytes = test::readFixture("media/long.mp4");
+    const auto halve = [&bytes](const char* box) {  // its time scale: after the version and two dates
+        const std::size_t at = bytes.find(box) + 16;
+        std::uint32_t scale = 0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            scale = scale << 8 | static_cast<unsigned char>(bytes[at + i]);
+        }
+        for (std::size_t i = 0; i < 4; ++i) {
+            bytes[at + i] = static_cast<char>(scale / 2 >> (24 - 8 * i) & 0xFF);
+        }
+    };
+    halve("mvhd");
+    halve("mdhd");
+    bytes.replace(bytes.rfind("trak"), 4, "free");
+    const std::size_t pictures = bytes.find("mdat");
+    return bytes.substr(0, pictures + (bytes.size() - pictures) * 4 / 30);
+}
+
+// The film m-1 downloaded to the console.
+const app::Downloads::Entry* download(FilmPlaying& p) {
+    core::setDataRoot(p.shell.dir.path);
+    p.shell.session.downloads().add(FilmPlaying::film());
+    const auto* entry = p.shell.session.downloads().find("m-1");
+    for (int i = 0; i < 200 && entry != nullptr && entry->state != app::Downloads::State::Done; ++i) {
+        p.frames(1);
+    }
+    REQUIRE(entry != nullptr);
+    REQUIRE(entry->state == app::Downloads::State::Done);
+    return entry;
+}
+
+}  // namespace
+
+TEST_CASE("player: a download that ends long before the length it says can be watched again from its beginning") {
+    FilmPlaying p;
+    const auto* entry = download(p);
+    std::ofstream(p.shell.dir.path + "/downloads/" + entry->file, std::ios::binary) << filmShorterThanItSays();
+    p.shell.application->push(app::makePlayer(p.shell.session, FilmPlaying::film(), 70000000));
+    p.frames(5);
+    CHECK(showsSomewhere(*p.shell.application, "0:07 / 1:00"));
+    p.press(Action::Back);
+    REQUIRE(p.shell.application->depth() == 1);
+    CHECK(entry->positionTicks > 60000000);  // left on the way: its place is kept
+    p.shell.application->push(app::makePlayer(p.shell.session, FilmPlaying::film(), entry->positionTicks));
+    p.frames(5);
+    p.toggle();
+    CHECK(p.playFor(5000, [&] { return p.shell.application->depth() == 1; }));
+    CHECK(entry->positionTicks == 0);
+}
+
+TEST_CASE("player: a film whose download ends while it plays goes on from the file with the file's own tracks") {
+    for (const char* target : {"console", "usb"}) {
+        CAPTURE(std::string(target));
+        UsbDrive drive;
+        FilmPlaying p;
+        p.shell.session.fixedNow = 1000000;
+        p.shell.session.usbFtp = drive.client();
+        p.shell.session.settings().downloadTarget = target;
+        p.open(FilmPlaying::Film::None, FilmPlaying::film(), 1);
+        p.press(Action::Options);
+        p.choose("Audio");
+        p.choose("English - AAC - St\xC3\xA9r\xC3\xA9o");  // the server's track 2; the file has one sound
+        download(p);
+        *p.shell.session.fixedNow += 3600;
+        p.pass(4400);
+        CHECK(p.asked() == 1);
+        CHECK_FALSE(p.failed());
+        CHECK(mpvNumber("time-pos") >= 1);
+        CHECK(mpvNumber("aid") == 1);
+        CHECK(mpvPaused());
+        // the server's session has ended, with its own tracks; the file tells the server nothing
+        REQUIRE(p.stops().size() == 1);
+        CHECK(p.stops()[0].find("\"AudioStreamIndex\":2") != std::string::npos);
+        CHECK(p.stops()[0].find("\"SubtitleStreamIndex\":3") != std::string::npos);
+        CHECK(FilmPlaying::seconds(p.stops()[0], "PositionTicks") == doctest::Approx(1).epsilon(0.1));
+        const std::size_t reports = p.server.reports().size();
+        p.toggle();
+        p.toggle();
+        p.pass(11000);
+        p.press(Action::Back);
+        p.frames(3);
+        CHECK(p.server.reports().size() == reports);
+    }
 }
 
 TEST_CASE("downloads: a running download removed from the Downloads tab stops cleanly, without an error") {

@@ -426,3 +426,204 @@ TEST_CASE("a scroll with a maximum height fits short content and caps long conte
     CHECK(shortScroll->frame.height == doctest::Approx(120));
     CHECK(longScroll->frame.height == doctest::Approx(300));
 }
+
+TEST_CASE("a grid focused before it had its size scrolls back once it is laid out") {
+    Fixture f;
+    Grid* grid = f.root.add<Grid>(Size{100, 150}, 10.0f, 4);
+    grid->setSource(std::make_unique<Numbers>(6));
+    grid->visible = false;  // hidden: no size yet
+    f.settle();
+    grid->visible = true;
+    REQUIRE(f.focus.focus(grid->itemView(5)));  // its second row, before any layout gave it a height
+    f.settle();
+    CHECK(grid->focusedIndex() == 5);
+    CHECK(grid->scrollOffset() == doctest::Approx(0));  // both rows fit
+}
+
+namespace {
+
+// 5 columns in 500 px: rows 160 apart, three of them whole on screen
+Grid* addGrid(Box& root, int count, Numbers** source = nullptr) {
+    Grid* grid = root.add<Grid>(Size{100, 150}, 10.0f, 5);
+    grid->height = SizeSpec::fixed(500);
+    grid->padding = Insets::all(20);
+    auto numbers = std::make_unique<Numbers>(count);
+    if (source != nullptr) {
+        *source = numbers.get();
+    }
+    grid->setSource(std::move(numbers));
+    return grid;
+}
+
+void press(Fixture& f, Direction direction, int times) {
+    for (int i = 0; i < times; ++i) {
+        f.focus.move(direction);
+        f.settle();
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a grid keeps its focused row at the top, going down and going up") {
+    Fixture f;
+    Grid* grid = addGrid(f.root, 98);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    for (int row = 1; row <= 6; ++row) {
+        press(f, Direction::Down, 1);
+        CHECK(grid->scrollOffset() == doctest::Approx(row * 160));
+    }
+    for (int row = 5; row >= 0; --row) {
+        press(f, Direction::Up, 1);
+        CHECK(grid->scrollOffset() == doctest::Approx(row * 160));
+    }
+}
+
+TEST_CASE("a grid ends on a whole row, with the last row whole") {
+    Fixture f;
+    Grid* grid = addGrid(f.root, 98);  // 20 rows, 3230 px of content
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 25);
+    CHECK(grid->focusedIndex() == 95);  // the last row, its first column
+    CHECK(grid->scrollOffset() == doctest::Approx(18 * 160));  // 2730 is not enough, the next whole row
+    REQUIRE(grid->viewAt(97) != nullptr);
+    CHECK(grid->viewAt(97)->frame.bottom() - grid->scrollOffset() <= 500 - 20);
+    press(f, Direction::Up, 1);
+    CHECK(grid->scrollOffset() == doctest::Approx(18 * 160));
+    press(f, Direction::Up, 1);
+    CHECK(grid->scrollOffset() == doctest::Approx(17 * 160));
+}
+
+TEST_CASE("a grid that fits does not scroll") {
+    Fixture f;
+    Grid* grid = addGrid(f.root, 15);  // three rows: 510 px with its padding
+    grid->height = SizeSpec::fixed(510);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 2);
+    CHECK(grid->focusedIndex() == 10);
+    CHECK(grid->scrollOffset() == doctest::Approx(0));
+}
+
+TEST_CASE("a grid shorter than one row puts each row at its top") {
+    Fixture f;
+    Grid* grid = addGrid(f.root, 20);
+    grid->height = SizeSpec::fixed(100);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 8);
+    CHECK(grid->focusedIndex() == 15);
+    CHECK(grid->scrollOffset() == doctest::Approx(3 * 160));
+}
+
+TEST_CASE("a grid that shrinks comes back from past its new end") {
+    Fixture f;
+    Numbers* source = nullptr;
+    Grid* grid = addGrid(f.root, 98, &source);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 25);
+    source->size = 33;  // 7 rows
+    grid->reload();
+    f.settle();
+    CHECK(grid->focusedIndex() == 32);
+    CHECK(f.focus.focused() == grid->viewAt(32));
+    CHECK(grid->scrollOffset() == doctest::Approx(5 * 160));
+    source->size = 10;  // fits
+    grid->reload();
+    f.settle();
+    CHECK(grid->scrollOffset() == doctest::Approx(0));
+}
+
+TEST_CASE("a grid that shrinks while it scrolls, the focus elsewhere, stays within its new end") {
+    Fixture f;
+    Numbers* source = nullptr;
+    Grid* grid = addGrid(f.root, 98, &source);
+    HList* row = addRow(f.root, 3);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 9);
+    f.focus.move(Direction::Down);  // row 10, still scrolling
+    REQUIRE(f.focus.focus(row));
+    source->size = 33;
+    grid->reload();
+    f.settle();
+    CHECK(grid->scrollOffset() == doctest::Approx(5 * 160));
+}
+
+TEST_CASE("a grid given a new source while it scrolls, the focus elsewhere, starts at the top") {
+    Fixture f;
+    Grid* grid = addGrid(f.root, 98);
+    HList* row = addRow(f.root, 3);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 9);
+    f.focus.move(Direction::Down);  // row 10, still scrolling
+    REQUIRE(f.focus.focus(row));
+    grid->setSource(std::make_unique<Numbers>(98));
+    f.settle();
+    CHECK(grid->scrollOffset() == doctest::Approx(0));
+}
+
+TEST_CASE("a grid's next page brings the focused row up to the top") {
+    Fixture f;
+    Numbers* source = nullptr;
+    Grid* grid = addGrid(f.root, 30, &source);  // 6 rows, ending at the 4th
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 5);
+    CHECK(grid->scrollOffset() == doctest::Approx(4 * 160));
+    source->size = 60;
+    grid->reload();
+    f.settle();
+    CHECK(grid->scrollOffset() == doctest::Approx(5 * 160));
+}
+
+namespace {
+
+// frames until one row's scroll has ended, the grid reloaded at each of them or not
+int framesToScroll(bool reloaded) {
+    Fixture f;
+    Grid* grid = addGrid(f.root, 98);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    REQUIRE(f.focus.move(Direction::Down));
+    int frames = 0;
+    for (; f.animator.active() && frames < 200; ++frames) {
+        if (reloaded) {
+            grid->reload();
+        }
+        f.animator.tick(1000.0f / 60.0f);
+        f.root.place({0, 0, 1000, 700}, f.metrics);
+    }
+    CHECK(grid->scrollOffset() == doctest::Approx(160));
+    return frames;
+}
+
+}  // namespace
+
+TEST_CASE("a grid reloaded while it scrolls ends its scroll at the same time") {
+    const int alone = framesToScroll(false);
+    REQUIRE(alone > 5);
+    CHECK(framesToScroll(true) == alone);
+}
+
+TEST_CASE("a grid that shrinks while it scrolls back up never shows past its new end") {
+    Fixture f;
+    Numbers* source = nullptr;
+    Grid* grid = addGrid(f.root, 98, &source);
+    f.settle();
+    REQUIRE(f.focus.focus(grid));
+    press(f, Direction::Down, 12);
+    for (int i = 0; i < 9; ++i) {
+        REQUIRE(f.focus.move(Direction::Up));  // to row 3, in one scroll
+    }
+    source->size = 33;  // 7 rows, ending at the 6th: what it aims at stays, where it is does not
+    grid->reload();
+    while (f.animator.active()) {
+        f.animator.tick(1000.0f / 60.0f);
+        CHECK(grid->scrollOffset() <= doctest::Approx(5 * 160));
+    }
+    CHECK(grid->scrollOffset() == doctest::Approx(3 * 160));
+}

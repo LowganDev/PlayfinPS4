@@ -93,6 +93,19 @@ TEST_CASE("seeking: a burst of presses is one seek, 300 ms after the last") {
     CHECK_FALSE(seek.due(5000).has_value());
 }
 
+TEST_CASE("seeking: a jump to a given place is due at once, and a press meanwhile goes on from it") {
+    player::SeekAccumulator seek;
+    seek.to(95, 1000);
+    CHECK(seek.pending());
+    CHECK(seek.target() == 95);
+    CHECK(seek.due(1000) == 95.0);
+    CHECK_FALSE(seek.pending());
+    seek.to(95, 2000);
+    seek.press(10, 2100, 3, 600);
+    CHECK_FALSE(seek.due(2300).has_value());
+    CHECK(seek.due(2400) == 105.0);
+}
+
 TEST_CASE("seeking stays inside the video") {
     player::SeekAccumulator seek;
     seek.press(60, 0, 3580, 3600);
@@ -206,6 +219,63 @@ TEST_CASE("next-episode card: the last 10 s, the seconds left, cancelled until s
     CHECK(card.at(2595, 2600, true).shown);
     CHECK(card.playsNextAtEnd(true));
     CHECK_FALSE(card.playsNextAtEnd(false));
+}
+
+TEST_CASE("cut stream: one that ends minutes before its end was cut, not finished") {
+    CHECK(player::streamCutShort(600, 2600, -1));
+    CHECK(player::streamCutShort(0, 2600, -1));
+    CHECK_FALSE(player::streamCutShort(2599, 2600, -1));
+    CHECK_FALSE(player::streamCutShort(2590, 2600, -1));  // within 10 s of it: the end
+    CHECK(player::streamCutShort(2589, 2600, -1));
+    CHECK_FALSE(player::streamCutShort(600, 0, -1));  // no known length
+}
+
+TEST_CASE("cut stream: a second cut at the same place is the end; after some play it is a cut again") {
+    CHECK_FALSE(player::streamCutShort(600, 2600, 600));
+    CHECK_FALSE(player::streamCutShort(604.9, 2600, 600));
+    CHECK_FALSE(player::streamCutShort(595.1, 2600, 600));
+    CHECK(player::streamCutShort(605, 2600, 600));
+    CHECK(player::streamCutShort(100, 2600, 600));
+}
+
+TEST_CASE("cut stream: the server is asked again after 2, 4, 8 and 16 s, then no more, nor 45 s after the start") {
+    CHECK(player::askAgainMs(1, 0) == 2000);
+    CHECK(player::askAgainMs(2, 2000) == 4000);
+    CHECK(player::askAgainMs(3, 6000) == 8000);
+    CHECK(player::askAgainMs(4, 14000) == 16000);
+    CHECK_FALSE(player::askAgainMs(5, 30000).has_value());
+    CHECK_FALSE(player::askAgainMs(0, 0).has_value());
+    CHECK(player::askAgainMs(2, 40999) == 4000);
+    CHECK_FALSE(player::askAgainMs(2, 41000).has_value());  // it would be asked at 45 s
+    CHECK_FALSE(player::askAgainMs(1, 60000).has_value());
+}
+
+TEST_CASE("cut stream: no answer, or a server that starts behind its address (502, 503, 504), is a server away") {
+    using core::ErrorKind;
+    CHECK(player::serverAway(core::makeError(ErrorKind::Network, "")));
+    CHECK(player::serverAway(core::makeError(ErrorKind::Timeout, "")));
+    for (const int status : {502, 503, 504}) {
+        CAPTURE(status);
+        CHECK(player::serverAway(core::makeError(ErrorKind::Server, "", status)));
+    }
+    for (const int status : {400, 500, 501, 505}) {
+        CAPTURE(status);
+        CHECK_FALSE(player::serverAway(core::makeError(ErrorKind::Server, "", status)));
+    }
+    CHECK_FALSE(player::serverAway(core::makeError(ErrorKind::Unauthorized, "", 401)));
+    CHECK_FALSE(player::serverAway(core::makeError(ErrorKind::NotFound, "", 404)));
+    CHECK_FALSE(player::serverAway(core::makeError(ErrorKind::Tls, "")));
+}
+
+TEST_CASE("wake: a jump of the clock between two frames is a return from rest mode, told once") {
+    player::WakeDetector wake;
+    CHECK_FALSE(wake.woke(1000));  // the first frame
+    CHECK_FALSE(wake.woke(1000));
+    CHECK_FALSE(wake.woke(1029));
+    CHECK(wake.woke(1059));
+    CHECK_FALSE(wake.woke(1059));
+    CHECK_FALSE(wake.woke(500));  // the clock set back
+    CHECK_FALSE(wake.woke(501));
 }
 
 TEST_CASE("tracks: labels, mpv ids and the current one") {

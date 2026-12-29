@@ -50,6 +50,28 @@ public:
     }
     std::string seerrRequestBody() const;  // the last request for a title, by either way
 
+    // Every video is a film of 30 s instead of the clip: its file, or a transcode (HLS, segments of 2 s).
+    enum class Film { None, File, Transcode };
+    void showFilm(Film film) { film_ = film; }
+    // The streams of the next `answers` PlaybackInfo hold nothing past `seconds` (even), though they announce 30 s.
+    void cutFilm(int seconds, int answers) {
+        cutSeconds_ = seconds;
+        cutsLeft_ = answers;
+    }
+    // The first of the transcode's segments asked from `seconds` on comes `ms` late, or once releaseFilm() lets it go.
+    void holdFilm(int seconds, int ms) {
+        heldSeconds_ = seconds;
+        heldMs_ = ms;
+    }
+    void releaseFilm() { released_ = true; }
+    // The network is away: every connection ends without its answer.
+    void setAway(bool away) { away_ = away; }
+    // The next request for a series' episodes ends without its answer, `ms` late.
+    void loseEpisodes(int ms) { episodesLostMs_ = ms; }
+    // PlaybackInfo refused with this HTTP status (200: answered), or answered `ms` late.
+    void setPlaybackInfoStatus(int status) { playbackInfoStatus_ = status; }
+    void delayPlaybackInfo(int ms) { playbackInfoDelayMs_ = ms; }
+
     struct Seen {
         std::string method;
         std::string path;
@@ -66,6 +88,7 @@ public:
     // how many requests had this path
     int count(const std::string& path) const;
     std::string playbackInfoBody() const;
+    std::vector<std::string> playbackInfoBodies() const;  // of all those answered, in order
     std::string timerBody() const;  // the last POST /LiveTv/Timers
 
 private:
@@ -82,13 +105,25 @@ private:
     std::atomic<int> seerrRequests_{0};
     std::atomic<int> filmsLeft_{-1};
     std::atomic<int> seasonsLeft_{-1};
+    std::atomic<Film> film_{Film::None};
+    std::atomic<int> cutSeconds_{0};
+    std::atomic<int> cutsLeft_{0};
+    std::atomic<bool> cut_{false};  // the streams of the last PlaybackInfo are cut
+    std::atomic<int> heldSeconds_{0};
+    std::atomic<int> heldMs_{0};
+    std::atomic<bool> released_{false};
+    std::atomic<bool> away_{false};
+    std::atomic<int> episodesLostMs_{-1};
+    std::atomic<int> playbackInfoStatus_{200};
+    std::atomic<int> playbackInfoDelayMs_{0};
+    std::atomic<int> liveOpened_{0};
     std::string seerrRequestBody_;
     std::string liveSource_;  // set before the server answers (tests set it before playing)
     mutable std::mutex mutex_;
     Seen last_;
     std::vector<Seen> reports_;
     std::vector<Seen> requests_;
-    std::string playbackInfoBody_;
+    std::vector<std::string> playbackInfoBodies_;
     std::string timerBody_;
     std::string showcaseDir_;
     std::string releaseVersion_;

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -46,6 +47,8 @@ constexpr std::int64_t kHoldGapMs = 450;       // presses closer than this are o
 constexpr std::int64_t kStatsMs = 1000;
 constexpr std::int64_t kDirectStartMs = 8000;  // a channel's own stream: no picture by then, the server's relay
 constexpr std::int64_t kStallMs = 15000;       // a channel without a new picture this long is opened again
+constexpr std::int64_t kWakeMs = 4000;         // after a return from rest mode, the time the network takes to come back
+constexpr std::int64_t kJumpWaitMs = 500;      // a jump without its data for this long shows the spinner
 
 jellyfin::PlayMethod playMethod(const std::string& setting) {
     if (setting == "direct") {
@@ -63,7 +66,7 @@ struct Loaded {
 // opened passes from the worker to the screen here: whichever of the two finds the other gone closes it.
 struct LiveHandOff {
     std::mutex mutex;
-    std::string pending;  // opened, not taken by the screen yet
+    std::vector<std::string> pending;  // opened, not taken by the screen yet
     bool screenGone = false;
 };
 
@@ -80,6 +83,7 @@ struct Extras {
     std::optional<jellyfin::Item> next;
     std::vector<jellyfin::Item> channels;  // live: the channels to change to, with their programme on now
     std::map<std::string, std::vector<jellyfin::TrickplayInfo>> trickplay;  // the server's preview pictures
+    bool away = false;  // part of it got no answer
 };
 
 // over the video: on the dark stage whatever the theme (ui::DarkStage first, so its views are built on it)
@@ -91,7 +95,7 @@ public:
           item_(std::move(item)),
           mediaSourceId_(std::move(mediaSourceId)),
           live_(item_.type == jellyfin::ItemType::TvChannel),
-          startTicks_(startTicks),
+          lastPosition_(static_cast<double>(startTicks) / player::kTicksPerSecond),
           speed_(item_.type == jellyfin::ItemType::TvChannel ? 1.0 : speed),
           reporter_([this](player::ReportKind kind, const jellyfin::PlaybackState& state) { send(kind, state); }) {
         focusable = true;
@@ -107,7 +111,7 @@ public:
         if (!started_) {
             started_ = true;
             showBar();
-            start(startTicks_);
+            start();
         }
     }
     void onHide() override { release(); }
@@ -117,6 +121,7 @@ public:
         if (!engine_) {
             return false;
         }
+        watchWake();  // before mpv's events: a stream the sleep killed may have ended
         for (player::EngineEvent event : engine_->drainEvents()) {
             onEngineEvent(event);
         }
@@ -459,7 +464,11 @@ private:
         if (!engine_) {
             return;
         }
-        const player::Engine::State state = engine_->state();
+        const player::Engine::State state = knownState();
+        if (state.duration <= 0) {  // nothing is known of the video yet: a jump would go to its start
+            showBar();
+            return;
+        }
         seek_.press(delta, now(), state.position, state.duration);
         showBar();
         refreshBar(state);
@@ -488,23 +497,32 @@ private:
 
     void pressSkip() {
         if (shownButton_.kind != player::SegmentButton::None && engine_) {
-            engine_->seekTo(shownButton_.seekTo);
-            reporter_.onSeek(now(), playbackState());
+            seek_.to(shownButton_.seekTo, now());
             hideSkip();
         }
     }
 
+    // mpv goes there, or the stream it waits for will start there
+    void jumpTo(double seconds) {
+        lastPosition_ = seconds;
+        if (engine_->state().open) {
+            engine_->seekTo(seconds);
+        }
+        reporter_.onSeek(now(), playbackState());
+    }
+
     // ---- loading
 
-    void start(std::int64_t startTicks) {
+    // From the last known place: where it was asked to start, then where it plays.
+    void start() {
         if (!item_.localUrl.empty()) {  // a file on a USB drive
-            startLocal(item_.localUrl, startTicks);
+            startLocal(item_.localUrl);
             findUsbSubtitles(item_.localUrl);
             return;
         }
         if (!live_) {  // a download plays from the console, server or not
             if (const auto file = session().downloads().localFile(item_.id)) {
-                startLocal(*file, startTicks);
+                startLocal(*file);
                 return;
             }
         }
@@ -520,7 +538,7 @@ private:
         session().music().stop();  // a video or a channel takes over the sound
         const jellyfin::Item item = item_;
         jellyfin::PlaybackRequest request;
-        request.startTicks = startTicks;
+        request.startTicks = live_ ? 0 : ticks(lastPosition_);
         request.mediaSourceId = mediaSourceId_;
         request.audioIndex = audioIndex_;
         request.subtitleIndex = subtitleIndex_;
@@ -534,6 +552,7 @@ private:
         request.deviceProfileJson = player::deviceProfileJson(limits);
         const core::CancelToken token = cancelToken();
         const std::shared_ptr<LiveHandOff> handOff = handOff_;
+        const int asked = ++asked_;
         run<Loaded>(
             [client, item, request, token, handOff] {
                 Loaded loaded;
@@ -551,130 +570,191 @@ private:
                         lock.unlock();
                         closeOnServer(client, opened);
                     } else {
-                        handOff->pending = opened;
+                        handOff->pending.push_back(opened);
                     }
                 }
                 return loaded;
             },
-            [this, startTicks](Loaded loaded) { onLoaded(std::move(loaded), startTicks); });
+            [this, asked](Loaded loaded) { onLoaded(std::move(loaded), asked); });
         if (!extrasLoaded_) {
-            extrasLoaded_ = true;
-            const bool live = live_;
-            run<Extras>(
-                [client, item, live, token] {
-                    Extras extras;
-                    if (live) {
-                        auto channels = client->liveTvChannels(token);
-                        if (channels.ok()) {
-                            extras.channels = std::move(channels.value().items);
-                        }
-                        return extras;
-                    }
-                    // the item as the server gives it alone (chapters, trickplay pictures): asked once, if needed
-                    std::optional<jellyfin::Item> details;
-                    const auto fetchDetails = [&details, &client, &item, &token] {
-                        if (!details) {
-                            if (auto answer = client->item(item.id, token); answer.ok()) {
-                                details = std::move(answer.value());
-                            }
-                        }
-                        return details.has_value();
-                    };
-                    extras.trickplay = item.trickplay;
-                    if (extras.trickplay.empty() && fetchDetails()) {
-                        extras.trickplay = details->trickplay;
-                    }
-                    auto segments = client->mediaSegments(item.id, token);
-                    if (segments.ok()) {
-                        extras.segments = std::move(segments.value());
-                    }
-                    // without the server's markers: the chapters named as an intro or credits
-                    if (extras.segments.empty()) {
-                        std::vector<jellyfin::Chapter> chapters = item.chapters;
-                        std::int64_t runTicks = item.runTimeTicks;
-                        if (chapters.empty() && fetchDetails()) {
-                            chapters = details->chapters;
-                            runTicks = details->runTimeTicks > 0 ? details->runTimeTicks : runTicks;
-                        }
-                        extras.segments = player::segmentsFromChapters(chapters, runTicks);
-                        if (!extras.segments.empty()) {
-                            PF_LOG_INFO("player: %zu segments from the chapters", extras.segments.size());
-                        }
-                    }
-                    // the episodes around this one, across seasons (the last of a season goes on to the next)
-                    if (item.type == jellyfin::ItemType::Episode && !item.seriesId.empty()) {
-                        const auto episodes = client->episodes(item.seriesId, "", token);
-                        if (episodes.ok()) {
-                            auto around = jellyfin::adjacentEpisodes(episodes.value().items, item.id);
-                            extras.previous = std::move(around.previous);
-                            extras.next = std::move(around.next);
-                        }
-                    }
-                    return extras;
-                },
-                [this](Extras extras) {
-                    segments_ = std::move(extras.segments);
-                    previous_ = std::move(extras.previous);
-                    next_ = std::move(extras.next);
-                    trickplay_ = std::move(extras.trickplay);
-                    setupPreview();
-                    channels_ = std::move(extras.channels);
-                    session().tvGuide().fill(channels_, session().now());
-                    for (const auto& channel : channels_) {
-                        if (channel.id == item_.id) {  // opened from a programme card: the channel as listed
-                            item_.name = channel.name;
-                            item_.currentProgram = channel.currentProgram;
-                            title_->setText(barTitle());
-                        }
-                    }
-                });
+            askExtras(client);
         }
     }
 
-    void startLocal(const std::string& file, std::int64_t startTicks) {
+    // What goes with the video: its segments, the episodes around it, the preview pictures; the channels. When the
+    // network was away for a part of it, it is all asked for again with the next stream.
+    void askExtras(const std::shared_ptr<const jellyfin::Client>& client) {
+        extrasLoaded_ = true;  // or on their way: one request at a time
+        const jellyfin::Item item = item_;
+        const core::CancelToken token = cancelToken();
+        const int asked = asked_;
+        const bool live = live_;
+        run<Extras>(
+            [client, item, live, token] {
+                Extras extras;
+                const auto came = [&extras](const auto& answer) {
+                    extras.away = extras.away || (!answer.ok() && player::serverAway(answer.error()));
+                    return answer.ok();
+                };
+                if (live) {
+                    auto channels = client->liveTvChannels(token);
+                    if (came(channels)) {
+                        extras.channels = std::move(channels.value().items);
+                    }
+                    return extras;
+                }
+                // the item as the server gives it alone (chapters, trickplay pictures): asked once, if needed
+                std::optional<jellyfin::Item> details;
+                const auto fetchDetails = [&details, &client, &item, &token, &came] {
+                    if (!details) {
+                        if (auto answer = client->item(item.id, token); came(answer)) {
+                            details = std::move(answer.value());
+                        }
+                    }
+                    return details.has_value();
+                };
+                extras.trickplay = item.trickplay;
+                if (extras.trickplay.empty() && fetchDetails()) {
+                    extras.trickplay = details->trickplay;
+                }
+                auto segments = client->mediaSegments(item.id, token);
+                if (came(segments)) {
+                    extras.segments = std::move(segments.value());
+                }
+                // without the server's markers: the chapters named as an intro or credits
+                if (extras.segments.empty()) {
+                    std::vector<jellyfin::Chapter> chapters = item.chapters;
+                    std::int64_t runTicks = item.runTimeTicks;
+                    if (chapters.empty() && fetchDetails()) {
+                        chapters = details->chapters;
+                        runTicks = details->runTimeTicks > 0 ? details->runTimeTicks : runTicks;
+                    }
+                    extras.segments = player::segmentsFromChapters(chapters, runTicks);
+                    if (!extras.segments.empty()) {
+                        PF_LOG_INFO("player: %zu segments from the chapters", extras.segments.size());
+                    }
+                }
+                // the episodes around this one, across seasons (the last of a season goes on to the next)
+                if (item.type == jellyfin::ItemType::Episode && !item.seriesId.empty()) {
+                    const auto episodes = client->episodes(item.seriesId, "", token);
+                    if (came(episodes)) {
+                        auto around = jellyfin::adjacentEpisodes(episodes.value().items, item.id);
+                        extras.previous = std::move(around.previous);
+                        extras.next = std::move(around.next);
+                    }
+                }
+                return extras;
+            },
+            [this, client, asked](Extras extras) {
+                extrasLoaded_ = !extras.away;
+                // what came the time before is kept
+                segments_ = extras.segments.empty() ? segments_ : std::move(extras.segments);
+                previous_ = extras.previous ? std::move(extras.previous) : previous_;
+                next_ = extras.next ? std::move(extras.next) : next_;
+                trickplay_ = extras.trickplay.empty() ? trickplay_ : std::move(extras.trickplay);
+                setupPreview();
+                channels_ = extras.channels.empty() ? channels_ : std::move(extras.channels);
+                session().tvGuide().fill(channels_, session().now());
+                for (const auto& channel : channels_) {
+                    if (channel.id == item_.id) {  // opened from a programme card: the channel as listed
+                        item_.name = channel.name;
+                        item_.currentProgram = channel.currentProgram;
+                        title_->setText(barTitle());
+                    }
+                }
+                if (extras.away && asked != asked_ && !aboutToAsk()) {  // the next stream was asked for meanwhile
+                    askExtras(client);
+                }
+            });
+    }
+
+    void startLocal(const std::string& file) {
+        // downloaded while the server's stream played: the tracks chosen are the server's, as those the engine keeps
+        const bool streamed = !source_.id.empty();
+        if (streamed) {
+            reporter_.stop(playbackState());  // with its tracks; the file tells the server nothing
+            source_ = {};
+            audioIndex_ = -1;
+            subtitleIndex_ = -1;
+            subtitleChosen_ = false;
+        }
         local_ = true;
-        if (!engine_) {
-            engine_ = player::Engine::create(
-                withSubtitles(engineOptionsLocal(session().synchronous, usbOpener(session().usbFtp))), [] {});
-            if (!engine_) {
+        usb_ = file.compare(0, std::strlen(player::kUsbScheme), player::kUsbScheme) == 0;
+        recovery_.reset();
+        if (!engine_ || streamed) {
+            const auto options = engineOptionsLocal(session().synchronous, usbOpener(session().usbFtp));
+            if (!useEngine(player::Engine::create(withSubtitles(options), [] {}))) {
                 showError();
                 return;
             }
-            engine_->setVolume(session().settings().volume);
         }
         session().music().stop();
-        PF_LOG_INFO("player: %s from %s", item_.id.c_str(),
-                    file.compare(0, std::strlen(player::kUsbScheme), player::kUsbScheme) == 0 ? "a USB drive"
-                                                                                               : "the console");
-        engine_->load(file, static_cast<double>(startTicks) / player::kTicksPerSecond);
+        PF_LOG_INFO("player: %s from %s", item_.id.c_str(), usb_ ? "a USB drive" : "the console");
+        fileLoaded_ = false;
+        load(file, lastPosition_);
+    }
+
+    // the engine opens `url`: no picture of it yet
+    void load(const std::string& url, double seconds) {
+        frameShown_ = false;
+        engine_->load(url, seconds);
         applySpeed();
         if (session().synchronous) {
             showFirstPictureNow();
         }
     }
 
+    // the engine that plays from now on, paused as the one before was
+    bool useEngine(std::unique_ptr<player::Engine> engine) {
+        if (!engine) {
+            return false;
+        }
+        engine->setVolume(session().settings().volume);
+        if (engine_ && engine_->state().paused) {
+            engine->setPaused(true);
+        }
+        engine_ = std::move(engine);
+        return true;
+    }
+
     bool createEngine(const jellyfin::Client& client) {
         // the frame loop polls the engine every frame
         player::EngineOptions options = withSubtitles(engineOptionsFor(client, session().synchronous));
         options.reconnect = live_;
-        engine_ = player::Engine::create(options, [] {});
-        if (engine_) {
-            engine_->setVolume(session().settings().volume);
-        }
-        return engine_ != nullptr;
+        return useEngine(player::Engine::create(options, [] {}));
     }
 
-    void onLoaded(Loaded loaded, std::int64_t startTicks) {
+    // the last stream asked for has not come yet
+    bool asking() const { return answered_ != asked_; }
+    // a recovery that will ask for it
+    bool aboutToAsk() const { return recovery_ && !asking(); }
+
+    void onLoaded(Loaded loaded, int asked) {
+        if (loaded.choice.ok()) {
+            std::lock_guard<std::mutex> lock(handOff_->mutex);
+            auto& pending = handOff_->pending;
+            const auto taken = std::find(pending.begin(), pending.end(), loaded.choice.value().liveStreamId);
+            if (taken != pending.end()) {
+                pending.erase(taken);
+            }
+        }
+        if (asked != asked_) {  // another one was asked for since (other tracks), or the console slept
+            if (loaded.choice.ok() && loaded.choice.value().liveStreamId != choice_.liveStreamId) {
+                closeLiveStream(loaded.choice.value().liveStreamId);
+            }
+            return;
+        }
+        answered_ = asked;
         if (!loaded.info.ok() || !loaded.choice.ok()) {
             const core::Error& error = !loaded.info.ok() ? loaded.info.error() : loaded.choice.error();
             PF_LOG_WARN("player: %s cannot be played: %s", item_.id.c_str(), error.message.c_str());
-            showError();
+            lastCutAt_ = -1;  // the server was not there: a cut before says nothing of the file
+            if (!recovery_ || !askAgain(error)) {
+                showError();
+            }
             return;
         }
-        {
-            std::lock_guard<std::mutex> lock(handOff_->mutex);
-            handOff_->pending.clear();
-        }
+        recovery_.reset();
         // a restart (other tracks, retry): the previous play session ends, its live stream closes
         if (reporter_.started()) {
             reporter_.stop(playbackState());
@@ -697,10 +777,54 @@ private:
         if (live_ && !choice_.sourceUrl.empty() && startDirect()) {
             return;
         }
-        engine_->load(choice_.url, static_cast<double>(startTicks) / player::kTicksPerSecond);
-        applySpeed();
-        if (session().synchronous) {
-            showFirstPictureNow();
+        if (direct_) {  // the engine of a channel's own stream has no Jellyfin header
+            direct_ = false;
+            const auto client = session().client();
+            if (!client || !createEngine(*client)) {
+                showError();
+                return;
+            }
+        }
+        load(choice_.url, live_ ? 0 : lastPosition_);
+    }
+
+    // ---- a stream that was cut, or killed by the console's sleep: asked for again, it plays on from the last place
+
+    // Asks for it `delayMs` from now. An answer on its way is not waited for any more.
+    void recover(std::int64_t delayMs) {
+        answered_ = ++asked_;
+        recovery_ = Recovery{0, now(), now() + delayMs};
+    }
+
+    // the server did not answer: true when it will be asked again
+    bool askAgain(const core::Error& error) {
+        if (!player::serverAway(error)) {
+            return false;
+        }
+        const auto wait = player::askAgainMs(++recovery_->failures, now() - recovery_->sinceMs);
+        if (wait) {
+            recovery_->askAtMs = now() + *wait;
+        }
+        return wait.has_value();
+    }
+
+    // The stream ended: with much left to play it was cut on the way, unless it ends there again.
+    bool cutShort() {
+        if (live_ || local_ || !player::streamCutShort(lastPosition_, lastDuration_, lastCutAt_)) {
+            return false;
+        }
+        PF_LOG_WARN("player: %s: its stream was cut, it plays on from there", item_.id.c_str());
+        lastCutAt_ = lastPosition_;
+        recover(0);
+        return true;
+    }
+
+    // Back from rest mode: the stream is opened again, paused or not (the pause stays), but a file on the console's own
+    // disk plays on by itself.
+    void watchWake() {
+        if (wake_.woke(session().now()) && !errorShown_ && !leaving_ && (!local_ || usb_)) {
+            PF_LOG_INFO("player: %s: back from rest mode, its stream is opened again", item_.id.c_str());
+            recover(kWakeMs);
         }
     }
 
@@ -712,16 +836,11 @@ private:
         if (!direct) {
             return false;
         }
-        engine_ = std::move(direct);
-        engine_->setVolume(session().settings().volume);
+        useEngine(std::move(direct));
         direct_ = true;
         directSinceMs_ = now();
         PF_LOG_INFO("player: the channel's own stream, without the server");
-        engine_->load(choice_.sourceUrl, 0);
-        applySpeed();
-        if (session().synchronous) {
-            showFirstPictureNow();
-        }
+        load(choice_.sourceUrl, 0);
         return true;
     }
 
@@ -738,12 +857,7 @@ private:
                 showError();
                 return;
             }
-            frameShown_ = false;
-            engine_->load(choice_.url, 0);
-            applySpeed();
-            if (session().synchronous) {
-                showFirstPictureNow();
-            }
+            load(choice_.url, 0);
         });
     }
 
@@ -770,20 +884,24 @@ private:
     // Test mode: the first picture before the next frame, then paused on it (deterministic screenshots).
     void showFirstPictureNow() {
         bool shown = false;
+        bool loaded = false;  // until then a picture drawn is of the stream before
+        bool drawn = false;
         for (int i = 0; i < 2000 && !shown; ++i) {
             for (player::EngineEvent event : engine_->drainEvents()) {
                 onEngineEvent(event);
-                shown = shown || event == player::EngineEvent::Error;
+                loaded = loaded || event == player::EngineEvent::FileLoaded;
+                shown = shown || event == player::EngineEvent::Error || event == player::EngineEvent::EndOfFile;
             }
-            if (engine_ && engine_->renderIfDue(frame_)) {
+            if (!shown && loaded && drawn) {
                 shown = true;
                 onEngineEvent(player::EngineEvent::FirstFrame);
             }
-            if (!shown) {
+            drawn = !shown && engine_->renderIfDue(frame_);
+            if (!shown && !drawn) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         }
-        if (engine_) {
+        if (engine_ && frameShown_) {
             engine_->setPaused(true);
         }
     }
@@ -794,6 +912,7 @@ private:
             applyTracks();
             break;
         case player::EngineEvent::FirstFrame:
+            frameShown_ = true;
             PF_LOG_INFO("player: %s", engine_->describe().c_str());
             if (!local_) {  // a download played offline tells the server nothing
                 reporter_.onFirstFrame(now(), playbackState());
@@ -802,9 +921,14 @@ private:
         case player::EngineEvent::Seeked:
             break;
         case player::EngineEvent::EndOfFile:
-            ended();
+            if (!replaced() && !cutShort()) {
+                ended();
+            }
             break;
         case player::EngineEvent::Error:
+            if (replaced()) {
+                break;
+            }
             if (direct_) {
                 fallBackToServer();
                 break;
@@ -814,15 +938,27 @@ private:
         }
     }
 
+    // what becomes of the stream mpv has does not matter: another one is on its way, or the error is said
+    bool replaced() const { return recovery_ || asking() || errorShown_; }
+
     // External subtitles in order (their mpv ids follow the embedded ones), then the chosen tracks.
     void applyTracks() {
-        if (local_) {
+        if (local_) {  // the file's own default tracks, or those chosen before it was opened again
             fileLoaded_ = true;
+            if (audioIndex_ > 0) {
+                engine_->setAudioTrack(audioIndex_);
+            }
+            if (subtitleChosen_) {
+                engine_->setSubtitleTrack(subtitleIndex_);
+            }
             addUsbSubtitles();
-            return;  // the file's own default tracks
+            return;
         }
+        bool external = false;  // the chosen one is a file of its own: mpv has it, and shows it, once it is read
         for (const player::ExternalSubtitle& subtitle : choice_.externalSubtitles) {
-            engine_->addSubtitle(subtitle.url, false);
+            const bool chosen = subtitle.index == subtitleIndex_;
+            engine_->addSubtitle(subtitle.url, chosen);
+            external = external || chosen;
         }
         for (const player::TrackItem& track : player::audioTracks(source_, audioIndex_)) {
             if (track.current && !choice_.transcoding) {
@@ -835,7 +971,9 @@ private:
                 sid = track.mpvId;
             }
         }
-        engine_->setSubtitleTrack(sid);
+        if (!external) {
+            engine_->setSubtitleTrack(sid);
+        }
     }
 
     // ---- subtitle files beside a video on a USB drive ("Film.fr.srt" for "Film.mkv"), offered in the track menu
@@ -878,7 +1016,7 @@ private:
             return;
         }
         for (const std::string& url : usbSubtitles_) {
-            engine_->addSubtitle(url, false);
+            engine_->addSubtitle(url, url.substr(url.rfind('/') + 1) == subtitleFile_);
         }
         PF_LOG_INFO("player: %zu subtitle files beside the video", usbSubtitles_.size());
         usbSubtitles_.clear();
@@ -888,25 +1026,31 @@ private:
 
     void tick(bool freshPicture) {
         const std::int64_t t = now();
-        const player::Engine::State state = engine_->state();
-        if (state.duration > 0) {
+        if (aboutToAsk() && t >= recovery_->askAtMs) {
+            start();
+            return;
+        }
+        player::Engine::State state = knownState();
+        const bool plays = state.open && !state.seeking;
+        if (plays) {
             lastPosition_ = state.position;
-            lastDuration_ = state.duration;
+            lastDuration_ = state.duration > 0 ? state.duration : lastDuration_;
         }
         updateHeld(t);
-        if (const auto target = seek_.due(t)) {
-            engine_->seekTo(*target);
-            reporter_.onSeek(t, playbackState());
+        if (plays || frameShown_ || recovery_) {  // a jump asked while a stream opens waits until it plays
+            if (const auto target = seek_.due(t)) {
+                jumpTo(*target);
+                state.position = *target;
+            }
         }
         reporter_.tick(t, playbackState());
-        if (state.buffering != spinner_->visible || (!frameShown_ && !spinner_->visible)) {
-            spinner_->visible = state.buffering || !frameShown_;
+        if (const bool awaited = waits(state, t); awaited != spinner_->visible) {
+            spinner_->visible = awaited;
             markDirty();
         }
-        if (live_) {
+        if (live_ && !recovery_) {
             watchLive(state, freshPicture, t);
         }
-        frameShown_ = frameShown_ || freshPicture;
         if (bar_->visible) {
             refreshBar(state);
             if (t > barUntil_ && !state.paused && !seek_.pending()) {
@@ -925,9 +1069,34 @@ private:
         logStats(freshPicture, t);
     }
 
+    // mpv's state, with the last known place and length while it has none: its stream was cut, or another one opens
+    player::Engine::State knownState() const {
+        player::Engine::State state = engine_->state();
+        if (!state.open || state.seeking) {
+            state.position = lastPosition_;
+            state.duration = state.duration > 0 ? state.duration : lastDuration_;
+        }
+        return state;
+    }
+
+    // what the spinner says: a stream is awaited, or its data (not at a pause: mpv says it through the user's too)
+    bool waits(const player::Engine::State& state, std::int64_t t) {
+        if (!state.seeking || state.paused) {
+            jumpSinceMs_ = -1;
+        } else if (jumpSinceMs_ < 0) {
+            jumpSinceMs_ = t;
+        }
+        if (errorShown_) {
+            return false;
+        }
+        const bool jumps = jumpSinceMs_ >= 0 && t - jumpSinceMs_ >= kJumpWaitMs;
+        return recovery_ || !frameShown_ || (state.buffering && !state.paused) || jumps;
+    }
+
     void updateSkip(const player::Engine::State& state, std::int64_t t) {
+        const double position = seek_.pending() ? seek_.target() : state.position;
         const player::SegmentButton wanted =
-            nextCard_->visible ? player::SegmentButton{} : player::buttonAt(state.position, segments_);
+            nextCard_->visible ? player::SegmentButton{} : player::buttonAt(position, segments_);
         const player::SegmentButton shown = buttonTimer_.visible(wanted, t);
         if (shown.kind == shownButton_.kind && shown.seekTo == shownButton_.seekTo) {
             return;
@@ -961,6 +1130,9 @@ private:
     void ended() {
         // where the file really ended against the length announced (the next card counts down to that length)
         PF_LOG_INFO("player: end of file at %.1f s of %.1f s", lastPosition_, lastDuration_);
+        if (local_) {  // watched, even if it held less than it says: no place to resume from is kept
+            lastPosition_ = lastDuration_;
+        }
         if (nextCardState_.playsNextAtEnd(next_.has_value())) {
             playNext();
             return;
@@ -1062,22 +1234,22 @@ private:
         }
         if (engine_) {
             if (local_) {  // where it was left, for the next time it is played offline
-                const player::Engine::State state = engine_->state();
-                const bool nearEnd = state.duration > 0 && state.position > state.duration - 30;
-                session().downloads().setPosition(
-                    item_.id, nearEnd ? 0 : static_cast<std::int64_t>(state.position * player::kTicksPerSecond));
+                const bool nearEnd = lastDuration_ > 0 && lastPosition_ > lastDuration_ - 30;
+                session().downloads().setPosition(item_.id, nearEnd ? 0 : ticks(lastPosition_));
             }
             reporter_.stop(playbackState());
             engine_.reset();
         }
         closeLiveStream();
-        std::string pending;
+        std::vector<std::string> pending;
         {
             std::lock_guard<std::mutex> lock(handOff_->mutex);
             handOff_->screenGone = true;
             pending.swap(handOff_->pending);
         }
-        closeLiveStream(pending);
+        for (const std::string& id : pending) {
+            closeLiveStream(id);
+        }
     }
 
     // the stream being played, once
@@ -1098,6 +1270,11 @@ private:
 
     // ---- server side
 
+    static std::int64_t ticks(double seconds) {
+        return static_cast<std::int64_t>(seconds * player::kTicksPerSecond + 0.5);
+    }
+
+    // at the last known place: mpv has none any more once its stream is over
     jellyfin::PlaybackState playbackState(std::optional<bool> paused = std::nullopt) const {
         jellyfin::PlaybackState state;
         state.itemId = item_.id;
@@ -1107,10 +1284,9 @@ private:
         state.transcoding = choice_.transcoding;
         state.audioIndex = audioIndex_;
         state.subtitleIndex = subtitleIndex_;
+        state.positionTicks = ticks(lastPosition_);
         if (engine_) {
-            const player::Engine::State engine = engine_->state();
-            state.positionTicks = static_cast<std::int64_t>(engine.position * player::kTicksPerSecond);
-            state.paused = paused.value_or(engine.paused);
+            state.paused = paused.value_or(engine_->state().paused);
         }
         return state;
     }
@@ -1183,10 +1359,12 @@ private:
         }
         std::vector<std::string> names;
         std::vector<int> ids;
+        std::vector<std::string> titles;
         int selected = 0;
         if (!audio) {
             names.push_back(ui::tr("player.subtitles_off"));
             ids.push_back(0);
+            titles.emplace_back();
         }
         for (const auto& track : engine_->tracks()) {
             if (track.audio != audio) {
@@ -1204,16 +1382,23 @@ private:
             }
             names.push_back(name);
             ids.push_back(track.id);
+            titles.push_back(track.title);
         }
-        ui::Application::current()->showModal(ui::makeChoiceDialog(
-            ui::tr(audio ? "player.audio" : "player.subtitles"), names, selected, [this, audio, ids](int index) {
+        const std::string heading = ui::tr(audio ? "player.audio" : "player.subtitles");
+        ui::Application::current()->showModal(
+            ui::makeChoiceDialog(heading, names, selected, [this, audio, ids, titles](int index) {
                 if (!engine_ || index < 0 || static_cast<std::size_t>(index) >= ids.size()) {
                     return;
                 }
+                const auto at = static_cast<std::size_t>(index);
                 if (audio) {
-                    engine_->setAudioTrack(ids[static_cast<std::size_t>(index)]);
+                    audioIndex_ = ids[at];
+                    engine_->setAudioTrack(audioIndex_);
                 } else {
-                    engine_->setSubtitleTrack(ids[static_cast<std::size_t>(index)]);
+                    subtitleIndex_ = ids[at];
+                    subtitleFile_ = titles[at];
+                    subtitleChosen_ = true;
+                    engine_->setSubtitleTrack(subtitleIndex_);
                 }
             }));
     }
@@ -1390,9 +1575,9 @@ private:
 
     // A new PlaybackInfo for the chosen tracks, from the current position.
     void restart() {
-        const auto position = static_cast<std::int64_t>(engine_->state().position * player::kTicksPerSecond);
-        frameShown_ = false;
-        start(position);
+        if (!aboutToAsk()) {  // else it will be with these tracks
+            start();
+        }
     }
 
     // ---- errors
@@ -1403,16 +1588,25 @@ private:
             return;
         }
         errorShown_ = true;
-        app->showModal(ui::makeDialog(
-            ui::tr("player.error"), "",
-            {{ui::tr("player.retry"),
-              [this] {
-                  errorShown_ = false;
-                  const auto position = engine_ ? static_cast<std::int64_t>(engine_->state().position * player::kTicksPerSecond)
-                                                : startTicks_;
-                  start(position > 0 ? position : startTicks_);
-              }},
-             {ui::tr("player.back"), [this] { leave(); }}}));
+        recovery_.reset();
+        frameShown_ = false;
+        if (engine_) {
+            engine_->stop();  // the stream before may still play from what came of it
+        }
+        spinner_->visible = false;
+        auto dialog = ui::makeDialog(ui::tr("player.error"), "",
+                                     {{ui::tr("player.retry"),
+                                       [this] {
+                                           errorShown_ = false;
+                                           start();
+                                       }},
+                                      {ui::tr("player.back"), [this] { leave(); }}});
+        // ◯ is its "Back": dismissing the dialog would leave a player with nothing to play
+        dialog->bind(platform::Action::Back, ui::tr("player.back"), [this] {
+            leave();
+            return true;
+        });
+        app->showModal(std::move(dialog));
     }
 
     void logStats(bool fresh, std::int64_t t) {
@@ -1440,7 +1634,8 @@ private:
     bool liveClosed_ = false;
     std::shared_ptr<LiveHandOff> handOff_ = std::make_shared<LiveHandOff>();
     std::vector<jellyfin::Item> channels_;
-    std::int64_t startTicks_;
+    // the last known place, in seconds: where to start, then where it plays (mpv has none once its stream is over)
+    double lastPosition_;
     double speed_;  // the playback speed (1 for live channels); the next episode keeps it
     player::Reporter reporter_;
     std::unique_ptr<player::Engine> engine_;
@@ -1473,14 +1668,16 @@ private:
     bool frameShown_ = false;
     bool errorShown_ = false;
     bool subtitleChosen_ = false;
-    int audioIndex_ = -1;
+    int audioIndex_ = -1;  // the server's index of the track; of a file without the server, mpv's id once chosen
     int subtitleIndex_ = -1;
+    std::string subtitleFile_;  // the subtitle chosen beside a USB file, by its name
     std::int64_t barUntil_ = 0;
     bool leaving_ = false;  // the next episode takes this screen's place
-    bool local_ = false;    // a download, played from the console
+    bool local_ = false;    // a download or a USB file, played without the server
+    bool usb_ = false;      // read through the console's FTP server, not from its disk
     bool fileLoaded_ = false;                // a local file is loaded (subtitle files can be added)
     std::vector<std::string> usbSubtitles_;  // found beside a USB file, added once it is loaded
-    bool volumeUnsaved_ = false;
+    bool volumeUnsaved_ = false;  // stepped by ↑/↓: saved when the player closes
     bool direct_ = false;               // playing a channel's own stream, not the server's relay
     std::int64_t directSinceMs_ = 0;
     std::int64_t lastPictureMs_ = 0;
@@ -1490,8 +1687,19 @@ private:
     ui::Box* holdPanel_ = nullptr;
     ui::Label* holdLabel_ = nullptr;
     ui::ProgressBar* holdProgress_ = nullptr;
-    double lastPosition_ = 0;  // the last known position and length, for the end-of-file log line
-    double lastDuration_ = 0;  // stepped by ↑/↓: saved when the player closes
+    double lastDuration_ = 0;  // the last known length, as lastPosition_
+    // A stream awaited to play on from lastPosition_ after a cut or a return from rest mode.
+    struct Recovery {
+        int failures = 0;          // the server did not answer, this many times in a row
+        std::int64_t sinceMs = 0;  // the cut, or the return
+        std::int64_t askAtMs = 0;  // when it is asked (again)
+    };
+    std::optional<Recovery> recovery_;
+    int asked_ = 0;          // the streams asked for: only the last one's answer counts
+    int answered_ = 0;       // the last of them answered
+    double lastCutAt_ = -1;  // where the stream was last cut
+    player::WakeDetector wake_;
+    std::int64_t jumpSinceMs_ = -1;  // a jump waits for its data since then
     std::int64_t lastSeekPressMs_ = 0;
     std::int64_t holdStartMs_ = 0;
     int lastDirection_ = 0;

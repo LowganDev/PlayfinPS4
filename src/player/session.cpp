@@ -1,6 +1,7 @@
 #include "player/session.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstring>
 
 #include "core/log.hpp"
@@ -14,6 +15,7 @@ namespace {
 constexpr std::int64_t kProgressMs = 10000;
 constexpr double kNextCardSeconds = 10;
 constexpr std::int64_t kButtonMs = 8000;
+constexpr std::int64_t kRecoveryMs = 45000;
 
 // A path of the server joined to its address; an absolute URL only when it is on the same server (the
 // Authorization header goes with every stream request). Empty otherwise.
@@ -205,6 +207,26 @@ NextCard::View NextCard::at(double position, double duration, bool hasNext) {
     view.shown = true;
     view.seconds = left <= 0 ? 0 : static_cast<int>(left + 0.999);
     return view;
+}
+
+bool streamCutShort(double position, double duration, double lastCutAt) {
+    if (duration <= 0 || duration - position <= kCutShortSeconds) {
+        return false;
+    }
+    return lastCutAt < 0 || std::fabs(position - lastCutAt) >= 5;
+}
+
+bool serverAway(const core::Error& error) {
+    const bool starts = error.kind == core::ErrorKind::Server && error.httpStatus >= 502 && error.httpStatus <= 504;
+    return starts || error.kind == core::ErrorKind::Network || error.kind == core::ErrorKind::Timeout;
+}
+
+std::optional<std::int64_t> askAgainMs(int failures, std::int64_t elapsedMs) {
+    if (failures < 1 || failures > 4) {
+        return std::nullopt;
+    }
+    const std::int64_t wait = std::int64_t{1000} << failures;
+    return elapsedMs + wait < kRecoveryMs ? std::optional<std::int64_t>(wait) : std::nullopt;
 }
 
 SegmentButton ButtonTimer::visible(const SegmentButton& wanted, std::int64_t nowMs) {

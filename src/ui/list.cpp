@@ -54,6 +54,9 @@ void VirtualList::setSource(std::unique_ptr<DataSource> source) {
     pool_.clear();
     source_ = std::move(source);
     focused_ = 0;
+    if (context().animator != nullptr) {
+        context().animator->cancelTarget(&scroll_);  // a scroll under way would go on to the old place
+    }
     scroll_ = 0;
     targetScroll_ = 0;
     lastFirst_ = 0;
@@ -159,6 +162,17 @@ void VirtualList::recycle(int index) {
 }
 
 void VirtualList::layout(TextMetrics& metrics) {
+    // a list focused before it had its size scrolled for a zero-sized frame: aim again for the real one
+    if (frame.width != laidOut_.width || frame.height != laidOut_.height) {
+        laidOut_ = {frame.width, frame.height};
+        if (count() > 0 && frame.height > 0 && frame.width > 0) {
+            if (Animator* animator = context().animator) {
+                animator->cancelTarget(&scroll_);
+            }
+            scroll_ = std::clamp(scrollTargetFor(focused_), 0.0f, maxScroll());
+            targetScroll_ = scroll_;
+        }
+    }
     lastFirst_ = 0;
     lastLast_ = -1;
     syncVisible(metrics);
@@ -330,26 +344,36 @@ void Grid::visibleRange(int& first, int& last) const {
     last = (firstRow + 1 + 2 * rowsPerScreen) * columns - 1;
 }
 
-float Grid::scrollTargetFor(int index) const {
-    const float stride = itemSize.height + spacing;
-    const float top = static_cast<float>(index / columns) * stride;
-    const float bottom = top + itemSize.height + padding.vertical();
-    if (frame.height <= 0) {
-        return top;
+void Grid::reload() {
+    const float at = scroll_;
+    const float aim = targetScroll_;
+    VirtualList::reload();
+    // a new page lets the focused row reach the top; a shorter list also ends a scroll aimed past its new end
+    const FocusManager* focus = context().focus;
+    const bool hasFocus = focus != nullptr && focus->focused() != nullptr && containsPointer(focus->focused());
+    const float target = std::clamp(hasFocus ? scrollTargetFor(focused_) : targetScroll_, 0.0f, maxScroll());
+    if (target != aim || scroll_ != at) {  // else a scroll under way keeps its pace (a page may come during it)
+        scrollTo(target);
     }
-    if (top < targetScroll_) {
-        return top;
-    }
-    if (bottom > targetScroll_ + frame.height) {
-        return bottom - frame.height;
-    }
-    return targetScroll_;
 }
 
+// the focused row at the top, where the first one is unscrolled
+float Grid::scrollTargetFor(int index) const {
+    return static_cast<float>(index / columns) * (itemSize.height + spacing);
+}
+
+// whole rows only (no row cut at the top): the fewest that show the last one, blank space under it if need be
 float Grid::maxScroll() const {
     const int rows = (count() + columns - 1) / columns;
-    const float content = padding.vertical() + static_cast<float>(rows) * (itemSize.height + spacing) - spacing;
-    return std::max(0.0f, content - frame.height);
+    const float stride = itemSize.height + spacing;
+    const float content = padding.vertical() + static_cast<float>(rows) * stride - spacing;
+    const float over = content - frame.height;
+    if (rows == 0 || over <= 0) {
+        return 0;
+    }
+    // a grid shorter than one row stops at the last row's top
+    const int whole = std::min(rows - 1, static_cast<int>(std::ceil(static_cast<double>(over / stride))));
+    return static_cast<float>(whole) * stride;
 }
 
 View* Grid::navigate(View* from, Direction direction) {
